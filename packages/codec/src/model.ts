@@ -1,6 +1,15 @@
-/** Neutral Word exchange AST; no application, database, auth, persistence or network authority. */
-export const MAX_DOCUMENT_BYTES=16*1024*1024;
+/**
+ * The root entry's 1.x Word exchange model: a projection of the `./exchange` model
+ * (`./exchange/model.ts`) onto the types this entry has always had. The helpers below run the
+ * shared `./exchange` implementation. Deprecated: removed in 2.0; use `./exchange`.
+ * Neutral Word exchange AST; no application, database, auth, persistence or network authority.
+ */
+import * as exchange from './exchange/model.js';
+/** @deprecated The root entry's 1.x model is removed in 2.0; use `MAX_DOCUMENT_BYTES` from `@hivemagnus/canvas-word-codec/exchange`. */
+export const MAX_DOCUMENT_BYTES: number = exchange.MAX_DOCUMENT_BYTES;
+/** @deprecated The root entry's 1.x model is removed in 2.0; use `DocumentView` from `@hivemagnus/canvas-word-codec/exchange`. */
 export type DocumentView='final'|'original'|'markup';
+/** @deprecated The root entry's 1.x model is removed in 2.0; use `TextStyle` from `@hivemagnus/canvas-word-codec/exchange`. */
 export interface TextStyle {
   characterStyleId?: string;
   font?: string;
@@ -13,6 +22,7 @@ export interface TextStyle {
   highlight?: string;
   hyperlink?: string;
 }
+/** @deprecated The root entry's 1.x model is removed in 2.0; use `ParagraphStyle` from `@hivemagnus/canvas-word-codec/exchange`. */
 export interface ParagraphStyle {
   name?: string;
   alignment?: 'left' | 'center' | 'right' | 'justify';
@@ -26,6 +36,7 @@ export interface ParagraphStyle {
   heading?: 1 | 2 | 3 | 4 | 5 | 6;
   list?: 'bullet' | 'number';
 }
+/** @deprecated The root entry's 1.x model is removed in 2.0; use `DocumentRun` from `@hivemagnus/canvas-word-codec/exchange`. */
 export interface DocumentRun {
   id: string;
   text: string;
@@ -33,6 +44,7 @@ export interface DocumentRun {
   changeId?: string;
   inlineImage?: Omit<DocumentImage, 'type' | 'id'>;
 }
+/** @deprecated The root entry's 1.x model is removed in 2.0; use `DocumentParagraph` from `@hivemagnus/canvas-word-codec/exchange`. */
 export interface DocumentParagraph {
   type: 'paragraph';
   id: string;
@@ -42,6 +54,7 @@ export interface DocumentParagraph {
   /** Review of the paragraph mark following this physical paragraph. */
   boundaryChangeId?: string;
 }
+/** @deprecated The root entry's 1.x model is removed in 2.0; use `DocumentImage` from `@hivemagnus/canvas-word-codec/exchange`. */
 export interface DocumentImage {
   type: 'image';
   id: string;
@@ -51,14 +64,18 @@ export interface DocumentImage {
   width: number;
   height: number;
 }
+/** @deprecated The root entry's 1.x model is removed in 2.0; use `DocumentTable` from `@hivemagnus/canvas-word-codec/exchange`. */
 export interface DocumentTable {
   type: 'table';
   id: string;
   widths: number[];
   rows: Array<{ id: string; cells: Array<{ id: string; paragraphs: DocumentParagraph[] }> }>;
 }
+/** @deprecated The root entry's 1.x model is removed in 2.0; use `DocumentBreak` from `@hivemagnus/canvas-word-codec/exchange`. */
 export interface DocumentBreak { type: 'pageBreak'; id: string }
+/** @deprecated The root entry's 1.x model is removed in 2.0; use `DocumentBlock` from `@hivemagnus/canvas-word-codec/exchange`. */
 export type DocumentBlock = DocumentParagraph | DocumentImage | DocumentTable | DocumentBreak;
+/** @deprecated The root entry's 1.x model is removed in 2.0; use `DocumentAnchor` from `@hivemagnus/canvas-word-codec/exchange`. */
 export interface DocumentAnchor {
   blockId: string;
   runId: string;
@@ -66,6 +83,7 @@ export interface DocumentAnchor {
   end: number;
   sourceText: string;
 }
+/** @deprecated The root entry's 1.x model is removed in 2.0; use `DocumentChange` from `@hivemagnus/canvas-word-codec/exchange`. */
 export interface DocumentChange {
   id: string;
   kind: 'insertion' | 'deletion' | 'format' | 'paragraphInsertion' | 'paragraphDeletion' | 'paragraphFormat' | 'paragraphSplit' | 'paragraphJoin';
@@ -82,6 +100,7 @@ export interface DocumentChange {
   beforeParagraphStyle?: ParagraphStyle;
   afterParagraphStyle?: ParagraphStyle;
 }
+/** @deprecated The root entry's 1.x model is removed in 2.0; use `DocumentComment` from `@hivemagnus/canvas-word-codec/exchange`. */
 export interface DocumentComment {
   id: string;
   authorId?: number;
@@ -92,6 +111,7 @@ export interface DocumentComment {
   resolved: boolean;
   importedAuthor?: string;
 }
+/** @deprecated The root entry's 1.x model is removed in 2.0; use `DocumentLayout` from `@hivemagnus/canvas-word-codec/exchange`. */
 export interface DocumentLayout {
   preset?: string;
   width: number;
@@ -103,6 +123,7 @@ export interface DocumentLayout {
   header: DocumentParagraph[];
   footer: DocumentParagraph[];
 }
+/** @deprecated The root entry's 1.x model is removed in 2.0; use `WordDocument` from `@hivemagnus/canvas-word-codec/exchange`. */
 export interface WordDocument {
   schemaVersion: 1;
   blocks: DocumentBlock[];
@@ -110,56 +131,31 @@ export interface WordDocument {
   comments: DocumentComment[];
   layout: DocumentLayout;
 }
-export const defaultLayout = (): DocumentLayout => ({
-  preset: 'manuscript', width: 794, height: 1123, margins: [76, 76, 76, 76],
-  font: 'Georgia', fontSize: 16, pageNumbers: true, header: [], footer: [],
-});
-export function paragraphsOf(document: WordDocument, includeStories = false): DocumentParagraph[] {
-  const body = document.blocks.flatMap((block) => block.type === 'paragraph' ? [block]
-    : block.type === 'table' ? block.rows.flatMap((row) => row.cells.flatMap((cell) => cell.paragraphs)) : []);
-  return includeStories ? [...document.layout.header, ...body, ...document.layout.footer] : body;
-}
-export function visibleParagraph(block: DocumentParagraph, changes: DocumentChange[], view: DocumentView): boolean {
-  const change = changes.find((item) => item.id === block.changeId);
-  if (!change || !['paragraphInsertion', 'paragraphDeletion'].includes(change.kind)) return true;
-  const insertion = change.kind === 'paragraphInsertion';
-  if (change.status === 'accepted') return insertion;
-  if (change.status === 'rejected') return !insertion;
-  return view === 'markup' || (view === 'original' ? !insertion : insertion);
-}
-export function paragraphStyle(block: DocumentParagraph, changes: DocumentChange[], view: DocumentView): ParagraphStyle {
-  const change = changes.find((item) => item.kind === 'paragraphFormat' && item.targetBlockIds?.includes(block.id) && item.status === 'pending');
-  return change && view === 'original' ? change.beforeParagraphStyle ?? block.style : block.style;
-}
-/** Physical identities remain stable even when a projected paragraph mark is absent. */
-export function paragraphBoundaryVisible(left: DocumentParagraph, right: DocumentParagraph, changes: DocumentChange[], view: DocumentView): boolean {
-  const change = changes.find((item) => item.id === left.boundaryChangeId && (item.kind === 'paragraphSplit' || item.kind === 'paragraphJoin') && item.targetBlockIds?.[0] === left.id && item.targetBlockIds?.[1] === right.id);
-  if (!change) return true;
-  const split = change.kind === 'paragraphSplit';
-  if (change.status === 'accepted') return split;
-  if (change.status === 'rejected') return !split;
-  return view === 'markup' || (view === 'original' ? !split : split);
-}
-export function paragraphGroups(paragraphs: DocumentParagraph[], changes: DocumentChange[], view: DocumentView): DocumentParagraph[][] {
-  const result: DocumentParagraph[][] = [];
-  for (const block of paragraphs.filter((item) => visibleParagraph(item, changes, view))) {
-    const previous = result.at(-1)?.at(-1);
-    if (previous && !paragraphBoundaryVisible(previous, block, changes, view)) result[result.length - 1]!.push(block);
-    else result.push([block]);
-  }
-  return result;
-}
-export function visibleRun(run: DocumentRun, changes: DocumentChange[], view: DocumentView): boolean {
-  const change = changes.find((item) => item.id === run.changeId);
-  if (!change || change.kind === 'format') return true;
-  if (change.status === 'accepted') return change.kind === 'insertion';
-  if (change.status === 'rejected') return change.kind === 'deletion';
-  return view === 'markup' || (view === 'original' ? change.kind === 'deletion' : change.kind === 'insertion');
-}
-export function runStyle(run: DocumentRun, changes: DocumentChange[], view: DocumentView): TextStyle {
-  const change = changes.find((item) => item.kind === 'format' && item.targetRunIds.includes(run.id) && item.status === 'pending');
-  return change && view === 'original' ? change.beforeStyle ?? run.style : run.style;
-}
 
-export function logicalParagraphs(paragraphs:DocumentParagraph[],changes:DocumentChange[],view:DocumentView):DocumentParagraph[]{return paragraphGroups(paragraphs,changes,view).map((group)=>({...group[0],style:paragraphStyle(group[0],changes,view),runs:group.flatMap((block)=>block.runs)}));}
-export function exchangeDocument(value:unknown):string{const normalize=(item:unknown):unknown=>Array.isArray(item)?item.map(normalize):item&&typeof item==='object'?Object.fromEntries(Object.entries(item).filter(([,child])=>child!==undefined).sort(([a],[b])=>a<b?-1:a>b?1:0).map(([key,child])=>[key,normalize(child)])):item;return JSON.stringify(normalize(value));}
+/** @deprecated The root entry's 1.x model is removed in 2.0; use `defaultLayout` from `@hivemagnus/canvas-word-codec/exchange`. */
+export function defaultLayout(): DocumentLayout { return exchange.defaultLayout(); }
+/** @deprecated The root entry's 1.x model is removed in 2.0; use `paragraphsOf` from `@hivemagnus/canvas-word-codec/exchange`. */
+export function paragraphsOf(document: WordDocument, includeStories = false): DocumentParagraph[] { return exchange.paragraphsOf(document, includeStories); }
+/** @deprecated The root entry's 1.x model is removed in 2.0; use `visibleParagraph` from `@hivemagnus/canvas-word-codec/exchange`. */
+export function visibleParagraph(block: DocumentParagraph, changes: DocumentChange[], view: DocumentView): boolean { return exchange.visibleParagraph(block, changes, view); }
+/**
+ * @deprecated The root entry's 1.x model is removed in 2.0; use `paragraphStyle` from `@hivemagnus/canvas-word-codec/exchange`,
+ * which throws when a pending formatting revision has no previous properties. This one returns the current properties then.
+ */
+export function paragraphStyle(block: DocumentParagraph, changes: DocumentChange[], view: DocumentView): ParagraphStyle { return exchange.projectedParagraphStyle(block, changes, view, false); }
+/** Physical identities remain stable even when a projected paragraph mark is absent.
+ * @deprecated The root entry's 1.x model is removed in 2.0; use `paragraphBoundaryVisible` from `@hivemagnus/canvas-word-codec/exchange`. */
+export function paragraphBoundaryVisible(left: DocumentParagraph, right: DocumentParagraph, changes: DocumentChange[], view: DocumentView): boolean { return exchange.paragraphBoundaryVisible(left, right, changes, view); }
+/** @deprecated The root entry's 1.x model is removed in 2.0; use `paragraphGroups` from `@hivemagnus/canvas-word-codec/exchange`. */
+export function paragraphGroups(paragraphs: DocumentParagraph[], changes: DocumentChange[], view: DocumentView): DocumentParagraph[][] { return exchange.paragraphGroups(paragraphs, changes, view); }
+/** @deprecated The root entry's 1.x model is removed in 2.0; use `visibleRun` from `@hivemagnus/canvas-word-codec/exchange`. */
+export function visibleRun(run: DocumentRun, changes: DocumentChange[], view: DocumentView): boolean { return exchange.visibleRun(run, changes, view); }
+/**
+ * @deprecated The root entry's 1.x model is removed in 2.0; use `runStyle` from `@hivemagnus/canvas-word-codec/exchange`,
+ * which throws when a pending formatting revision has no previous properties. This one returns the current properties then.
+ */
+export function runStyle(run: DocumentRun, changes: DocumentChange[], view: DocumentView): TextStyle { return exchange.projectedRunStyle(run, changes, view, false); }
+/** @deprecated The root entry's 1.x model is removed in 2.0; use `logicalParagraphs` from `@hivemagnus/canvas-word-codec/exchange`. */
+export function logicalParagraphs(paragraphs:DocumentParagraph[],changes:DocumentChange[],view:DocumentView):DocumentParagraph[]{ return exchange.projectedLogicalParagraphs(paragraphs, changes, view, false); }
+/** @deprecated The root entry's 1.x model is removed in 2.0; use `exchangeDocument` from `@hivemagnus/canvas-word-codec/exchange`. */
+export function exchangeDocument(value:unknown):string{ return exchange.exchangeDocument(value); }

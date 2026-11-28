@@ -66,6 +66,7 @@ used. The fork uses bounded XML/ZIP parsers (`@xmldom/xmldom`, `saxes`,
 | external-link-policy | Only hyperlinks may be external relationships (both entry points); non-HTTP(S) hyperlinks are dropped with a `HYPERLINK_SCHEME_UNSUPPORTED` loss instead of rejecting the document; percent-encoded internal targets resolve to their parts. Root and `./exchange` share package validation. | `test/relationships.test.ts`, `test/themes.test.js` | Not submitted |
 | configurable-xml-limits | Caller-set per-part XML limits with fixed ceilings, a larger node budget for generated packages, and a `measureDocx` preflight that streams parts without converting them. | `test/limits.test.ts` (synthetic 300-page manuscript) | Not submitted |
 | exchange-notes | `./exchange` imports and exports footnotes and endnotes as note runs, renumbering them across sections; notes it cannot represent are dropped with a loss. | `test/notes.test.ts` | Not submitted |
+| root-projection | The root API runs the `./exchange` implementation with its 1.x model as a profile; fixes found while merging the two copies (script-font and disabled-switch losses, named heading styles, landscape orientation, hidden footers and table cells, the nesting-limit message) apply to both entries. | `test/root-projection.test.ts`, `test/root-divergences.test.ts` | Not submitted |
 | esm-package (1.0.0) | Published as an ES module with declarations and an `exports` map; `validateDocument` and `documentSchema` are exported. | `scripts/check-package.mjs` | Packaging only |
 
 ## Full-fidelity exchange entry (1.1.0)
@@ -83,6 +84,20 @@ behavior. Both entries are headless, application-neutral and available as ESM
 and CommonJS. Applications own resource approval and persistence; no resource is
 installed or fetched by the codec. The 35 retained independent OOXML tests live
 in `test/pr46/`; the existing 53-case root API corpus remains unchanged.
+
+## Root API as a projection of `./exchange` (unreleased)
+
+The root entry no longer carries its own copy of the model helpers, validation,
+styles, stories, import, export and multi-section export. It runs the `./exchange`
+implementation with a root profile (`src/exchange/profile.ts`, `src/rootProfile.ts`)
+that keeps the root 1.x model: its schema, its looser review graph, its losses for
+features it does not represent, and its established DOCX output. The divergences
+between the two former copies, and which behaviour each entry now has, are covered
+by `test/root-divergences.test.ts`; `test/root-projection.test.ts` compares both
+entries with the published 1.2.0 package on 1,269 synthetic cases
+(`test/golden/codec-1.2.0.json`). The root entry's model-specific exports are
+deprecated for removal in 2.0.
+Upstream status: fork structure only; not submitted.
 
 ## CommonJS compatibility (1.0.1)
 

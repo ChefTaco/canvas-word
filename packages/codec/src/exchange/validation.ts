@@ -46,7 +46,8 @@ export const documentSchema = z.object({
   comments: z.array(z.object({ id: identifier, authorId: z.number().int().nonnegative().optional(), authorName: z.string().max(200), createdAt: z.string().datetime(), text: z.string().max(10000), anchors: z.array(z.object({ blockId: identifier, runId: identifier, start: z.number().int().nonnegative(), end: z.number().int().nonnegative(), sourceText: z.string().max(20000) }).strict()).min(1).max(1000), resolved: z.boolean(), importedAuthor: z.string().max(200).optional() }).strict()).max(10000),
   layout: z.object({ embeddedFontFaces: z.array(z.object({family:z.string().min(1).max(100),slot:z.enum(['regular','bold','italic','boldItalic']),sha256:z.string().regex(/^[a-f0-9]{64}$/),fontKey:z.string().regex(/^\{[a-f0-9-]{36}\}$/i)}).strict()).max(128).optional(), columns: z.object({ count: z.number().int().min(1).max(6), gap: z.number().min(0).max(500) }).strict().optional(), preset: z.string().max(200).optional(), width: z.number().min(100).max(2000), height: z.number().min(100).max(3000), margins: z.tuple([z.number().nonnegative(), z.number().nonnegative(), z.number().nonnegative(), z.number().nonnegative()]), headerDistance: length.optional(), footerDistance: length.optional(), gutter: length.optional(), font: z.string().min(1).max(100), fontSize: z.number().min(6).max(144), pageNumbers: z.boolean(), header: z.array(paragraph).max(100), footer: z.array(paragraph).max(100) }).strict(),
 }).strict()
-function validateExchangeDocument(raw: unknown): WordDocument {
+/** Rejects cyclic values and nesting the recursive block schema could not bound. */
+function requireBoundedNesting(raw: unknown): void {
   const active = new Set<object>(); let count = 0
   const bounded = (value: unknown, depth: number): boolean => {
     if (depth > 96 || ++count > 500000) return false
@@ -55,8 +56,18 @@ function validateExchangeDocument(raw: unknown): WordDocument {
     active.add(value); const valid = (Array.isArray(value) ? value : Object.values(value)).every((child: unknown) => bounded(child, depth + 1)); active.delete(value); return valid
   }
   if (!bounded(raw, 0)) throw new WordCodecError('DOCUMENT_NESTING_LIMIT', 'Document is cyclic or exceeds nesting/content bounds', 413)
+}
+/** @internal The 16 MiB exchange size limit, checked before schema parsing. */
+export function requireDocumentSize(raw: unknown): void {
   if (Buffer.byteLength(JSON.stringify(raw) ?? '') > MAX_DOCUMENT_BYTES) throw new WordCodecError('DOCUMENT_TOO_LARGE', 'Word exchange document exceeds 16 MiB', 413)
-  const document = documentSchema.parse(raw)
+}
+/**
+ * @internal Identity, Unicode, review-graph and layout checks for a schema-valid document,
+ * shared by both entries. `strictReview` adds the exchange model's review rules (protected
+ * fields and images, run revisions with matching links and exact formatting snapshots); the
+ * root entry's 1.x model keeps its looser review graph, with its own messages, until 2.0.
+ */
+export function checkDocumentGraph(document: WordDocument, strictReview: boolean): WordDocument {
   const validateUnicode = (value: unknown): void => {
     if (typeof value === 'string' && (value.includes(String.fromCharCode(0)) || /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(value))) throw new Error('Exchange strings require valid Unicode without NUL. Original bytes must be preserved separately.')
     if (Array.isArray(value)) for (const item of value) validateUnicode(item)
@@ -95,16 +106,18 @@ function validateExchangeDocument(raw: unknown): WordDocument {
   const runFormats = new Set<string>()
   for (const change of document.changes) {
     add(change.id); if (change.targetRunIds.some((id) => !runs.has(id)) || change.targetBlockIds?.some((id) => !paragraphIds.has(id))) throw new Error('Change target does not exist')
-    if (change.targetRunIds.some(id => runs.get(id)?.protected)) throw new Error('Review cannot target protected fields or images')
+    if (strictReview && change.targetRunIds.some(id => runs.get(id)?.protected)) throw new Error('Review cannot target protected fields or images')
     if (new Set(change.targetRunIds).size !== change.targetRunIds.length || new Set(change.targetBlockIds).size !== (change.targetBlockIds?.length ?? 0)) throw new Error('Duplicate change target')
-    if (['insertion', 'deletion', 'format'].includes(change.kind) && (!change.targetRunIds.length || change.targetBlockIds?.length)) throw new Error('Run revisions require nonempty run targets and no paragraph targets')
-    if (['insertion', 'deletion'].includes(change.kind) && change.status === 'pending' && change.targetRunIds.some(id => runs.get(id)?.run.changeId !== change.id)) throw new Error('Pending insertion/deletion review requires matching run links')
-    if (change.kind === 'format') {
-      if (!change.beforeStyle || !change.afterStyle) throw new Error('Run formatting revisions require both property snapshots')
-      for (const id of change.targetRunIds) if (change.status === 'pending') {
-        if (runFormats.has(id)) throw new Error('Overlapping run formatting revisions')
-        runFormats.add(id)
-        if (exchangeDocument(runs.get(id)?.run.style) !== exchangeDocument(change.afterStyle)) throw new Error('Pending run formatting differs from proposed properties')
+    if (strictReview) {
+      if (['insertion', 'deletion', 'format'].includes(change.kind) && (!change.targetRunIds.length || change.targetBlockIds?.length)) throw new Error('Run revisions require nonempty run targets and no paragraph targets')
+      if (['insertion', 'deletion'].includes(change.kind) && change.status === 'pending' && change.targetRunIds.some(id => runs.get(id)?.run.changeId !== change.id)) throw new Error('Pending insertion/deletion review requires matching run links')
+      if (change.kind === 'format') {
+        if (!change.beforeStyle || !change.afterStyle) throw new Error('Run formatting revisions require both property snapshots')
+        for (const id of change.targetRunIds) if (change.status === 'pending') {
+          if (runFormats.has(id)) throw new Error('Overlapping run formatting revisions')
+          runFormats.add(id)
+          if (exchangeDocument(runs.get(id)?.run.style) !== exchangeDocument(change.afterStyle)) throw new Error('Pending run formatting differs from proposed properties')
+        }
       }
     }
     if (change.kind.startsWith('paragraph') && (!change.targetBlockIds?.length || change.targetRunIds.length)) throw new Error('Paragraph revisions require paragraph targets')
@@ -124,23 +137,28 @@ function validateExchangeDocument(raw: unknown): WordDocument {
   for (const block of paragraphsOf(document, true)) if (block.changeId && !document.changes.some((change) => change.id === block.changeId && ['paragraphInsertion', 'paragraphDeletion'].includes(change.kind) && change.targetBlockIds?.includes(block.id))) throw new Error('Missing paragraph change')
   for (const block of paragraphsOf(document, true)) if (block.boundaryChangeId && !document.changes.some((change) => change.id === block.boundaryChangeId && (change.kind === 'paragraphSplit' || change.kind === 'paragraphJoin') && change.targetBlockIds?.[0] === block.id)) throw new Error('Missing paragraph mark change')
   for (const block of paragraphsOf(document, true)) for (const run of block.runs) {
-    if (run.changeId && !document.changes.some((change) => change.id === run.changeId && ['insertion', 'deletion'].includes(change.kind) && change.targetRunIds.includes(run.id))) throw new Error('Run change links require a matching insertion/deletion record')
+    // The root model also lets a run link to the formatting revision that targets it.
+    if (run.changeId && !document.changes.some((change) => change.id === run.changeId && (!strictReview || ['insertion', 'deletion'].includes(change.kind)) && change.targetRunIds.includes(run.id))) throw new Error(strictReview ? 'Run change links require a matching insertion/deletion record' : 'Missing run change')
   }
   for (const comment of document.comments) {
     add(comment.id)
     for (const anchor of comment.anchors) {
       const run = runs.get(anchor.runId)
-      if (!run || run.protected || run.blockId !== anchor.blockId || anchor.end < anchor.start || anchor.end > run.text.length || run.text.slice(anchor.start, anchor.end) !== anchor.sourceText) throw new Error('Comment anchor is stale or protected')
+      if (!run || strictReview && run.protected || run.blockId !== anchor.blockId || anchor.end < anchor.start || anchor.end > run.text.length || run.text.slice(anchor.start, anchor.end) !== anchor.sourceText) throw new Error(strictReview ? 'Comment anchor is stale or protected' : 'Comment anchor is stale')
     }
   }
   const { width, height, margins } = document.layout
   if (margins[1] + margins[3] >= width || margins[0] + margins[2] >= height) throw new Error('Page margins leave no content area')
   return document
 }
-export function validateDocument(raw: unknown): WordDocument {
-  try { return validateExchangeDocument(raw) }
+/** @internal Runs a document check and reports every failure as a `WordCodecError`. */
+export function codecDocumentCheck(check: () => WordDocument): WordDocument {
+  try { return check() }
   catch (error) {
     if (error instanceof WordCodecError) throw error
     throw new WordCodecError('DOCUMENT_INVALID', error instanceof z.ZodError ? 'Invalid canonical document schema.' : error instanceof Error ? error.message : 'Invalid canonical document.', 422)
   }
+}
+export function validateDocument(raw: unknown): WordDocument {
+  return codecDocumentCheck(() => { requireBoundedNesting(raw); requireDocumentSize(raw); return checkDocumentGraph(documentSchema.parse(raw), true) })
 }

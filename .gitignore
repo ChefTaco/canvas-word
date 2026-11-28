@@ -4,6 +4,8 @@ coverage/
 *.tsbuildinfo
 *.tgz
 .vitest-cache/
+# The published 1.2.0 codec, extracted only to regenerate packages/codec/test/golden
+.golden-source/
 
 # Environment secrets
 .env
