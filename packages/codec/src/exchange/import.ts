@@ -3,7 +3,7 @@ import { auditNumbering } from './numbering.js'
 import { auditWordProperties, readTextTypography, readTabStops } from './typography.js'
 import { readEmbeddedFonts, type WordEmbeddedFont } from './fonts.js'
 import { readBorders, readShading, readTablePresentation, readCellPresentation } from './appearance.js'
-import { validateStyles,importedStyleId,type WordStyleDefinitions } from './styles.js'
+import { validateStylesWith,importedStyleId,type WordStyleDefinitions } from './styles.js'
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import type { Element, Node } from '@xmldom/xmldom'
@@ -16,6 +16,7 @@ import {
   type TextStyle,
   type ParagraphStyle,
   type DocumentBlock,
+  type DocumentTable,
   defaultLayout,
   paragraphsOf,
   allBlocks,
@@ -23,7 +24,7 @@ import {
   type DocumentNote,
   type DocumentNoteParagraph,
 } from './model.js'
-import { validateDocument } from './validation.js'
+import { EXCHANGE_PROFILE, type CodecProfile } from './profile.js'
 import { WordCodecError } from './errors.js'
 import { bytesSha256 } from './hash.js'
 const w = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
@@ -78,11 +79,31 @@ export const UNSUPPORTED_WORD_FEATURES: Readonly<Record<string, string>> = Objec
   pict: 'Legacy VML drawings are retained only in the preserved original.',
   altChunk: 'Embedded alternative-content parts cannot be safely converted.',
 })
+/** The root 1.x model also reports footnotes and endnotes, which it does not convert. */
+const ROOT_UNSUPPORTED_WORD_FEATURES: Readonly<Record<string, string>> = Object.freeze(Object.fromEntries(Object.entries(UNSUPPORTED_WORD_FEATURES).flatMap(([name, message]) => name === 'fldSimple' ? [
+  ['footnoteReference', 'Footnotes are retained only in the original.'],
+  ['endnoteReference', 'Endnotes are retained only in the original.'],
+  [name, message],
+] : [[name, message]])))
+/** @internal The root 1.x model's import result. */
+export type RootDocxConversion = Omit<DocxConversion, 'fonts'>
 /** Authoritative bounded conversion reads only validated local package parts.
  * No browser ZIP loader, network fetch, scripts, fields or external images run. */
 export async function importDocx(bytes: Buffer, options: DocxImportOptions = {}): Promise<DocxConversion> {
+  return readDocx(EXCHANGE_PROFILE, bytes, options) as Promise<DocxConversion>
+}
+/**
+ * @internal `importDocx` for a profile. The root profile converts only what the root 1.x model
+ * represents and reports the rest as its established losses: no embedded fonts, document
+ * defaults, compatibility mode, typography, tabs, borders, shading, presentation, nested cell
+ * content, columns, section breaks, notes or PAGE fields outside the footer; exact line
+ * heights are reported, paragraph styles are flattened, and a footer PAGE counter becomes
+ * `layout.pageNumbers`.
+ */
+export async function readDocx(profile: CodecProfile, bytes: Buffer, options: DocxImportOptions = {}): Promise<DocxConversion | RootDocxConversion> {
+  const root = profile.root
   const files = await validateDocxPackage(bytes, false, options.limits)
-  const fonts = readEmbeddedFonts(files)
+  const fonts = root ? [] : readEmbeddedFonts(files)
   const xml = parseDocumentXml(files.get('word/document.xml')!)
   const body = xml.getElementsByTagNameNS(w, 'body').item(0)
   if (!body)
@@ -93,22 +114,25 @@ export async function importDocx(bytes: Buffer, options: DocxImportOptions = {})
     losses.set(code, { code, count: (prior?.count ?? 0) + count, message })
   }
   const detected: Array<{ feature: string; count: number }> = []
-  const unsupported = UNSUPPORTED_WORD_FEATURES
+  const unsupported = root ? ROOT_UNSUPPORTED_WORD_FEATURES : UNSUPPORTED_WORD_FEATURES
   if (fonts.length) detected.push({feature:'embeddedFontsRequireApproval',count:fonts.length})
   const unsupportedCounts=new Map<string,number>()
   // Do not turn a tolerated source-package defect into a claim of OOXML fidelity.
   const paragraphOrder = ['pStyle','keepNext','keepLines','pageBreakBefore','framePr','widowControl','numPr','suppressLineNumbers','pBdr','shd','tabs','suppressAutoHyphens','kinsoku','wordWrap','overflowPunct','topLinePunct','autoSpaceDE','autoSpaceDN','bidi','adjustRightInd','snapToGrid','spacing','ind','contextualSpacing','mirrorIndents','suppressOverlap','jc','textDirection','textAlignment','textboxTightWrap','outlineLvl','divId','cnfStyle','rPr','sectPr','pPrChange']
   for (const [name, content] of files) if (name.startsWith('word/') && name.endsWith('.xml')) {
     const part = parseDocumentXml(content)
-    auditWordProperties(part, lose, new Set(Object.keys(unsupported)))
-    for (const stop of Array.from(part.getElementsByTagNameNS(w, 'defaultTabStop'))) if (val(stop) !== '720') lose('SOURCE_DEFAULT_TAB_STOP', 'Custom document-wide default tab intervals are not represented; exact spacing remains only in the original.')
-    for (const level of Array.from(part.getElementsByTagNameNS(w, 'lvl'))) {
+    if (!root) auditWordProperties(part, lose, new Set(Object.keys(unsupported)))
+    if (!root) for (const stop of Array.from(part.getElementsByTagNameNS(w, 'defaultTabStop'))) if (val(stop) !== '720') lose('SOURCE_DEFAULT_TAB_STOP', 'Custom document-wide default tab intervals are not represented; exact spacing remains only in the original.')
+    if (!root) for (const level of Array.from(part.getElementsByTagNameNS(w, 'lvl'))) {
       const properties = child(level, 'pPr'); const tabs = properties ? child(properties, 'tabs') : undefined
       if (tabs && (direct(tabs, 'tab').length !== 1 || direct(tabs, 'tab').some(stop => val(stop) !== 'num' || val(stop, 'pos') !== '720' || val(stop, 'leader') !== null && val(stop, 'leader') !== 'none'))) lose('SOURCE_NUMBERING_TABS', 'Custom numbering-level tab stops are not retained by flat list conversion; source numbering remains in the original.')
     }
     for(const name of Object.keys(unsupported)){const count=Array.from(part.getElementsByTagNameNS(w,name)).filter(element=>!['bidi','rtl','titlePg','evenAndOddHeaders'].includes(name)||!['0','false','off'].includes(val(element)??'')).length;if(count)unsupportedCounts.set(name,(unsupportedCounts.get(name)??0)+count)}
-    for (const properties of Array.from(part.getElementsByTagNameNS(w, 'trPr'))) if (child(properties, 'trHeight')) lose('SOURCE_ROW_HEIGHT', 'Fixed or minimum row height requires explicit conversion handling.')
-    for (const columns of Array.from(part.getElementsByTagNameNS(w,'cols'))) if (direct(columns,'col').length || columns.getAttributeNS(w,'equalWidth') === '0') lose('UNEQUAL_COLUMN_LAYOUT','Unequal column widths require explicit redesign; equal-width print columns are preserved.')
+    if (!root) for (const properties of Array.from(part.getElementsByTagNameNS(w, 'trPr'))) if (child(properties, 'trHeight')) lose('SOURCE_ROW_HEIGHT', 'Fixed or minimum row height requires explicit conversion handling.')
+    for (const columns of Array.from(part.getElementsByTagNameNS(w,'cols'))) {
+      if (root) { if (number(columns.getAttributeNS(w,'num'),1)>1 || direct(columns,'col').length>1) lose('MULTI_COLUMN_LAYOUT','Multiple print columns are retained only in the original; conversion uses the supported single-column layout.') }
+      else if (direct(columns,'col').length || columns.getAttributeNS(w,'equalWidth') === '0') lose('UNEQUAL_COLUMN_LAYOUT','Unequal column widths require explicit redesign; equal-width print columns are preserved.')
+    }
     for (const kind of ['header','footer']) for (const reference of Array.from(part.getElementsByTagNameNS(w,kind+'Reference'))) if (reference.getAttributeNS(w,'type') && reference.getAttributeNS(w,'type')!=='default') lose('CONDITIONAL_STORY_REFERENCE','First/even-page story variants are retained only in the original; the default story is selected where available.')
     for(const kind of ['ins','del','rPrChange','pPrChange','comment']) for(const review of Array.from(part.getElementsByTagNameNS(w,kind))){const rawDate=review.getAttributeNS(w,'date');if(!rawDate||!Number.isFinite(Date.parse(rawDate)))lose('REVIEW_DATE_UNKNOWN','Missing or invalid imported review timestamps use an explicit epoch sentinel; the original remains retained and the actual timestamp is unknown.')}
     for (const properties of Array.from(part.getElementsByTagNameNS(w, 'pPr'))) {
@@ -117,24 +141,28 @@ export async function importDocx(bytes: Buffer, options: DocxImportOptions = {})
         const rank = paragraphOrder.indexOf((node as Element).localName!); if (rank < 0) continue
         if (rank < previous) invalid = true; previous = rank
       }
-      if (invalid) lose('SOURCE_OOXML_PROPERTY_ORDER', 'Source paragraph property ordering is not schema-valid; supported values are converted, original XML is retained, and Exported DOCX is rebuilt in canonical order.')
+      if (invalid) lose('SOURCE_OOXML_PROPERTY_ORDER', 'Source paragraph property ordering is not schema-valid; supported values are converted, original XML is retained, and codec output is rebuilt in canonical order.')
     }
     for (const run of Array.from(part.getElementsByTagNameNS(w, 'r'))) if (direct(run, 'rPr').length > 1 || direct(run, 'rPrChange').length) throw new WordCodecError('DOCUMENT_IMPORT_RUN_PROPERTIES_AMBIGUOUS', 'Source run has duplicate property sets or a misplaced formatting revision. Its exact current/original review state cannot be safely determined; preserve the original and repair it in its source application.', 422)
     for (const kind of ['rPrChange', 'pPrChange']) {
       const seen = new Set<string>()
       for (const revision of Array.from(part.getElementsByTagNameNS(w, kind))) {
         const properties = kind === 'rPrChange' ? 'rPr' : 'pPr'
-        if (direct(revision, properties).length !== 1 || revision.parentNode?.namespaceURI !== w || revision.parentNode.localName !== properties) throw new WordCodecError('DOCUMENT_IMPORT_REVIEW_SNAPSHOT_INCOMPLETE', 'Formatting revisions require exactly one explicit previous property snapshot in the matching current property container.', 422)
+        if (!root && (direct(revision, properties).length !== 1 || revision.parentNode?.namespaceURI !== w || revision.parentNode.localName !== properties)) throw new WordCodecError('DOCUMENT_IMPORT_REVIEW_SNAPSHOT_INCOMPLETE', 'Formatting revisions require exactly one explicit previous property snapshot in the matching current property container.', 422)
         const id = revision.getAttributeNS(w, 'id')
         if (!id || seen.has(id)) lose('SOURCE_REVISION_IDENTIFIER', 'Source property-revision identifiers are missing or duplicated within a Word part. Distinct converted records receive new canonical identities; original identifiers remain preserved and are not claimed to survive exactly.')
         if (id) seen.add(id)
       }
     }
+    if (root) for (const properties of Array.from(part.getElementsByTagNameNS(w, 'tblPr'))) {
+      const alignment = val(child(properties, 'jc'))
+      if (alignment && alignment !== 'left') lose('SOURCE_TABLE_ALIGNMENT', 'Source table alignment is not represented independently by the supported canonical table model; conversion uses its left-aligned table and retains original properties.')
+    }
     for (const charset of Array.from(part.getElementsByTagNameNS(w, 'charset'))) if (charset.hasAttributeNS(w, 'characterSet')) lose('SOURCE_FONT_CHARSET_ATTRIBUTE', 'Source font charset metadata is not represented by the Unicode canonical model; the original attribute remains preserved.')
     for (const alignment of Array.from(part.getElementsByTagNameNS(w, 'lvlJc'))) if (['start','end'].includes(val(alignment) ?? '')) lose('SOURCE_LIST_LEVEL_ALIGNMENT', 'Source logical list-level alignment is not retained as a separate numbering definition; original numbering XML remains preserved.')
   }
 
-  auditNumbering(files, lose)
+  if (!root) auditNumbering(files, lose)
   for (const [name, message] of Object.entries(unsupported)) {
     const count = unsupportedCounts.get(name)??0
     if (count) {
@@ -166,14 +194,14 @@ export async function importDocx(bytes: Buffer, options: DocxImportOptions = {})
     if (!node) return {}
     const character=val(child(node,'rStyle'))
     const style: TextStyle = {...(resolveReferences&&character?styles.get(character)?.run:{}),...(character?{characterStyleId:character}: {})}
-    Object.assign(style, readTextTypography(node))
+    if (!root) Object.assign(style, readTextTypography(node))
     const fonts=child(node,'rFonts');const font=fonts?.getAttributeNS(w,'ascii')??fonts?.getAttributeNS(w,'hAnsi');const themeFont=fonts?.getAttributeNS(w,'asciiTheme')??fonts?.getAttributeNS(w,'hAnsiTheme')
     if(font)style.font=font;if(themeFont){const resolved=theme.font(themeFont);if(resolved){if(font&&font!==resolved)lose('FONT_THEME_CONFLICT','Source run assigns differing explicit and theme fonts in one property set. Conversion retains the resolved primary theme snapshot; source font association/precedence differences remain in the original and exact cross-application typography is not claimed.');style.font=resolved}}
     if(fonts&&(fonts.getAttributeNS(w,'eastAsiaTheme')||fonts.getAttributeNS(w,'cstheme')||fonts.getAttributeNS(w,'eastAsia')&&fonts.getAttributeNS(w,'eastAsia')!==font||fonts.getAttributeNS(w,'cs')&&fonts.getAttributeNS(w,'cs')!==font||fonts.getAttributeNS(w,'hAnsiTheme')&&themeFont?.replace(/(?:Ascii|HAnsi)$/,'Latin')!==fonts.getAttributeNS(w,'hAnsiTheme')?.replace(/(?:Ascii|HAnsi)$/,'Latin')||fonts.getAttributeNS(w,'hAnsi')&&font!==fonts.getAttributeNS(w,'hAnsi')))lose('MULTISCRIPT_FONT_MAPPING','Separate Latin, East Asian and complex-script font slots are not represented independently; the resolved primary Latin font is retained.')
     const size = val(child(node, 'sz'))
     if (size) style.size = number(size) / 1.5
     const spacing = val(child(node, 'spacing'))
-    if (spacing !== undefined && spacing !== null) style.characterSpacing = number(spacing) / 15
+    if (!root && spacing !== undefined && spacing !== null) style.characterSpacing = number(spacing) / 15
     for (const key of ['bold', 'italic', 'strikeout'] as const) {
       const value = enabled(node, key === 'bold' ? 'b' : key === 'italic' ? 'i' : 'strike')
       if (value !== undefined) style[key] = value
@@ -211,16 +239,16 @@ export async function importDocx(bytes: Buffer, options: DocxImportOptions = {})
   const numbering = new Map<string, 'bullet' | 'number'>()
   const numberingPart = files.get('word/numbering.xml')
   if (numberingPart) {
-    const root = parseDocumentXml(numberingPart)
+    const numberingXml = parseDocumentXml(numberingPart)
     const abstracts = new Map<string, 'bullet' | 'number'>()
-    for (const element of Array.from(root.getElementsByTagNameNS(w, 'abstractNum')))
+    for (const element of Array.from(numberingXml.getElementsByTagNameNS(w, 'abstractNum')))
       abstracts.set(
         element.getAttributeNS(w, 'abstractNumId')!,
         val(element.getElementsByTagNameNS(w, 'numFmt').item(0) ?? undefined) === 'bullet'
           ? 'bullet'
           : 'number',
       )
-    for (const element of Array.from(root.getElementsByTagNameNS(w, 'num')))
+    for (const element of Array.from(numberingXml.getElementsByTagNameNS(w, 'num')))
       numbering.set(
         element.getAttributeNS(w, 'numId')!,
         abstracts.get(val(child(element, 'abstractNumId'))!) ?? 'number',
@@ -240,7 +268,7 @@ export async function importDocx(bytes: Buffer, options: DocxImportOptions = {})
         lose('CUSTOM_STYLE', `Undefined style ${id} uses resolved direct formatting.`)
     }
     const outline=val(child(node,'outlineLvl'));if(outline!==null&&Number(outline)>=0&&Number(outline)<6)style.heading=(Number(outline)+1) as ParagraphStyle['heading']
-    const tabs = readTabStops(node); if (tabs !== undefined) style.tabs = tabs
+    const tabs = root ? undefined : readTabStops(node); if (tabs !== undefined) style.tabs = tabs
     const alignment = val(child(node, 'jc'))
     if (alignment && ['left', 'center', 'right', 'both', 'start', 'end'].includes(alignment))
       style.alignment =
@@ -250,7 +278,8 @@ export async function importDocx(bytes: Buffer, options: DocxImportOptions = {})
       const line = val(spacing, 'line')
       if (line) {
         const rule = val(spacing, 'lineRule') ?? 'auto'
-        if (rule === 'auto') { style.lineRule = 'auto'; style.lineSpacing = number(line) / 240 }
+        if (root) { if (rule === 'auto') style.lineSpacing = number(line) / 240; else lose('EXACT_LINE_SPACING', 'Exact/minimum line heights become normal line spacing.') }
+        else if (rule === 'auto') { style.lineRule = 'auto'; style.lineSpacing = number(line) / 240 }
         else if (rule === 'exact' || rule === 'atLeast') { style.lineRule = rule; style.lineSpacing = number(line) / 15 }
         else lose('SOURCE_LINE_RULE', 'Unknown line-height rule requires explicit conversion handling.')
       }
@@ -263,7 +292,7 @@ export async function importDocx(bytes: Buffer, options: DocxImportOptions = {})
     if (indent) {
       const left = val(indent, 'left') ?? val(indent, 'start')
       if (left !== null) style.indent = number(left) / 15
-      const right = val(indent, 'right') ?? val(indent, 'end'); if (right !== null) style.rightIndent = number(right) / 15
+      const right = root ? null : val(indent, 'right') ?? val(indent, 'end'); if (right !== null) style.rightIndent = number(right) / 15
       const first = val(indent, 'firstLine')
       const hanging = val(indent, 'hanging')
       if (first !== null || hanging !== null)
@@ -273,9 +302,11 @@ export async function importDocx(bytes: Buffer, options: DocxImportOptions = {})
       const value = enabled(node, key === 'keepWithNext' ? 'keepNext' : key)
       if (value !== undefined) style[key] = value
     }
-    for (const [key, name] of [['keepTogether', 'keepLines'], ['widowControl', 'widowControl']] as const) { const value = enabled(node, name); if (value !== undefined) style[key] = value }
-    const borders = readBorders(child(node, 'pBdr'), lose); if (borders) style.borders = borders
-    const shading = readShading(child(node, 'shd'), lose); if (shading) style.shading = shading
+    if (!root) {
+      for (const [key, name] of [['keepTogether', 'keepLines'], ['widowControl', 'widowControl']] as const) { const value = enabled(node, name); if (value !== undefined) style[key] = value }
+      const borders = readBorders(child(node, 'pBdr'), lose); if (borders) style.borders = borders
+      const shading = readShading(child(node, 'shd'), lose); if (shading) style.shading = shading
+    }
     const num = child(node, 'numPr')
     if (num) {
       const id = val(child(num, 'numId'))
@@ -289,9 +320,9 @@ export async function importDocx(bytes: Buffer, options: DocxImportOptions = {})
   let defaultParagraphStyle: ParagraphStyle = {}
   const stylesPart = files.get('word/styles.xml')
   if (stylesPart) {
-    const root=parseDocumentXml(stylesPart);const defaults=root.getElementsByTagNameNS(w,'docDefaults').item(0);const defaultRun=defaults?readRunStyle(child(child(defaults,'rPrDefault')??defaults,'rPr')):{};const defaultParagraph=defaults?readParagraphStyle(child(child(defaults,'pPrDefault')??defaults,'pPr')):{};defaultRunStyle=defaultRun;defaultParagraphStyle=defaultParagraph;styles.set('Normal',{run:defaultRun,paragraph:defaultParagraph})
+    const stylesXml=parseDocumentXml(stylesPart);const defaults=stylesXml.getElementsByTagNameNS(w,'docDefaults').item(0);const defaultRun=defaults?readRunStyle(child(child(defaults,'rPrDefault')??defaults,'rPr')):{};const defaultParagraph=defaults?readParagraphStyle(child(child(defaults,'pPrDefault')??defaults,'pPr')):{};defaultRunStyle=defaultRun;defaultParagraphStyle=defaultParagraph;styles.set('Normal',{run:defaultRun,paragraph:defaultParagraph})
     for (const element of Array.from(
-      root.getElementsByTagNameNS(w, 'style'),
+      stylesXml.getElementsByTagNameNS(w, 'style'),
     )) {
       const id = element.getAttributeNS(w, 'styleId')!
       if(element.getAttributeNS(w,'type')==='paragraph'&&['1','true','on'].includes(element.getAttributeNS(w,'default')??''))defaultParagraphId=id
@@ -333,8 +364,17 @@ export async function importDocx(bytes: Buffer, options: DocxImportOptions = {})
     }
     for (const id of nodes.keys()) resolve(id, new Set())
   }
-  if (stylesPart && !styles.has('DefaultParagraphFont') && ['basedOn','rStyle'].some(name=>Array.from(parseDocumentXml(stylesPart).getElementsByTagNameNS(w,name)).some(node=>val(node)==='DefaultParagraphFont'))) { const definition = {kind:'character' as const,paragraph:{},run:defaultRunStyle,label:'Default Paragraph Font'}; const id=importedStyleId(definition); styleAliases.set('DefaultParagraphFont',id);styleDefinitions[id]=definition }
-  if(stylesPart)for(const node of Array.from(parseDocumentXml(stylesPart).getElementsByTagNameNS(w,'style'))){
+  if (!root && stylesPart && !styles.has('DefaultParagraphFont') && ['basedOn','rStyle'].some(name=>Array.from(parseDocumentXml(stylesPart).getElementsByTagNameNS(w,name)).some(node=>val(node)==='DefaultParagraphFont'))) { const definition = {kind:'character' as const,paragraph:{},run:defaultRunStyle,label:'Default Paragraph Font'}; const id=importedStyleId(definition); styleAliases.set('DefaultParagraphFont',id);styleDefinitions[id]=definition }
+  // The root 1.x model has no style graph: Normal and the heading styles stay implicit and a
+  // paragraph style holds its resolved properties.
+  if(root&&stylesPart)for(const node of Array.from(parseDocumentXml(stylesPart).getElementsByTagNameNS(w,'style'))){
+    const rawId=node.getAttributeNS(w,'styleId')!;if(!['paragraph','character'].includes(node.getAttributeNS(w,'type')??'')||(node.getAttributeNS(w,'type')==='paragraph'&&/(?:^|-)Normal$|Heading[1-6]$/i.test(rawId)))continue
+    const resolved=styles.get(rawId)!;const kind=(node.getAttributeNS(w,'type')??'paragraph') as 'paragraph'|'character';const parent=val(child(node,'basedOn'));const label=val(child(node,'name'))??rawId
+    if(kind==='paragraph'&&parent)lose('PARAGRAPH_STYLE_INHERITANCE_FLATTENED','Paragraph basedOn properties are resolved visually, but the editable parent-style association is flattened; the original retains the exact graph.')
+    const run=kind==='character'?{...readRunStyle(child(node,'rPr'),false),...(parent?{characterStyleId:parent}:{})}:{...resolved.run}
+    const definition={kind,paragraph:kind==='character'?{}:{...resolved.paragraph,name:undefined},run,label};const id=importedStyleId(definition);styleAliases.set(rawId,id);styleDefinitions[id]={...definition,paragraph:{...definition.paragraph,...(kind==='paragraph'?{name:id}:{})}}
+  }
+  if(!root&&stylesPart)for(const node of Array.from(parseDocumentXml(stylesPart).getElementsByTagNameNS(w,'style'))){
     const rawId=node.getAttributeNS(w,'styleId')!;if(!['paragraph','character'].includes(node.getAttributeNS(w,'type')??''))continue
     const kind=(node.getAttributeNS(w,'type')??'paragraph') as 'paragraph'|'character';const parent=val(child(node,'basedOn'));const label=val(child(node,'name'))??rawId
     const run={...readRunStyle(child(node,'rPr'),false)}
@@ -342,24 +382,24 @@ export async function importDocx(bytes: Buffer, options: DocxImportOptions = {})
   }
   for(const definition of Object.values(styleDefinitions))if(definition.run.characterStyleId){const id=styleAliases.get(definition.run.characterStyleId);if(id)definition.run.characterStyleId=id;else{delete definition.run.characterStyleId;lose('UNDEFINED_CHARACTER_STYLE','Unknown character style references retain only available direct properties.')}}
   for(const definition of Object.values(styleDefinitions))if(definition.basedOn){const id=styleAliases.get(definition.basedOn);if(id)definition.basedOn=id;else{delete definition.basedOn;lose('UNDEFINED_STYLE_PARENT','Undefined named style parents cannot be preserved; available resolved properties remain.') }}
-  validateStyles(styleDefinitions)
+  validateStylesWith(styleDefinitions, profile)
   const assets: DocxIncomingAsset[] = []
   let compatibilityMode: WordDocument['compatibilityMode']
   const settings = files.get('word/settings.xml')
-  if (settings) {
-    const root = parseDocumentXml(settings)
-    for (const element of Array.from(root.getElementsByTagNameNS(w,'compatSetting'))) {
+  if (settings && !root) {
+    const parsed = parseDocumentXml(settings)
+    for (const element of Array.from(parsed.getElementsByTagNameNS(w,'compatSetting'))) {
       if (element.getAttributeNS(w,'name') !== 'compatibilityMode') { lose('WORD_COMPATIBILITY_UNSUPPORTED','Additional Word compatibility settings require explicit layout handling.'); continue }
       const value = Number(element.getAttributeNS(w,'val'))
       if (value === 11 || value === 12 || value === 14 || value === 15) compatibilityMode = value
       else lose('WORD_COMPATIBILITY_UNSUPPORTED','Unknown Word compatibility mode requires explicit layout handling.')
     }
-    for (const compat of Array.from(root.getElementsByTagNameNS(w,'compat'))) for (const element of Array.from(compat.childNodes)) if (element.nodeType === 1 && 'localName' in element && element.localName !== 'compatSetting') lose('WORD_COMPATIBILITY_UNSUPPORTED','Legacy Word compatibility switches require explicit layout handling.')
+    for (const compat of Array.from(parsed.getElementsByTagNameNS(w,'compat'))) for (const element of Array.from(compat.childNodes)) if (element.nodeType === 1 && 'localName' in element && element.localName !== 'compatSetting') lose('WORD_COMPATIBILITY_UNSUPPORTED','Legacy Word compatibility switches require explicit layout handling.')
   }
     const makeDocument = () =>
     ({
       schemaVersion: 1 as const,
-      defaults: { paragraph: structuredClone(defaultParagraphStyle), run: structuredClone(defaultRunStyle) },
+      ...(root ? {} : { defaults: { paragraph: structuredClone(defaultParagraphStyle), run: structuredClone(defaultRunStyle) } }),
       ...(compatibilityMode === undefined ? {} : {compatibilityMode}),
       blocks: [] as DocumentBlock[],
       changes: [],
@@ -404,8 +444,12 @@ export async function importDocx(bytes: Buffer, options: DocxImportOptions = {})
   const activeComments = new Set<string>()
   const mappedPageParts = new Set<string>()
   const footerParts = new Set<string>()
+  // Root model: footer paragraphs that held only the canonical PAGE counter; the counter is carried by
+  // layout.pageNumbers, so keeping them as story text would duplicate it on every round trip.
+  const pageCounterParagraphs = new WeakSet<DocumentParagraph>()
+  const pagePositionLoss = () => lose('PAGE_FIELD_POSITION', 'Inline/header PAGE fields retain their stored display text; the supported canonical page counter uses a footer position.')
   const paragraph = (element: Element, part = 'word/document.xml'): DocumentParagraph => {
-    const style = readParagraphStyle(child(element, 'pPr'));const defaultStyle=styles.get(defaultParagraphId);if(!val(child(child(element,'pPr')??element,'pStyle'))){if(styleAliases.has(defaultParagraphId))style.name=styleAliases.get(defaultParagraphId);else Object.assign(style,{...defaultStyle?.paragraph,...style})}
+    const style = readParagraphStyle(child(element, 'pPr'));const defaultStyle=styles.get(defaultParagraphId);if(!val(child(child(element,'pPr')??element,'pStyle'))){if(root){Object.assign(style,{...defaultStyle?.paragraph,...style});if(styleAliases.has(defaultParagraphId))style.name=styleAliases.get(defaultParagraphId)}else if(styleAliases.has(defaultParagraphId))style.name=styleAliases.get(defaultParagraphId);else Object.assign(style,{...defaultStyle?.paragraph,...style})}
     const block: DocumentParagraph = { type: 'paragraph', id: randomUUID(), style, runs: [] }
     const styleId = val(child(child(element, 'pPr') ?? element, 'pStyle'))??defaultParagraphId
     const inherited = styleId ? (styles.get(styleId)?.run ?? {}) : {}
@@ -415,6 +459,10 @@ export async function importDocx(bytes: Buffer, options: DocxImportOptions = {})
     const pageResults = new Set<Element>()
     const pageFieldRuns = new Set<Element>()
     const fields: Array<{ instruction: string; result: boolean; page: boolean; start: Element }> = []
+    // The exchange model keeps every PAGE field as a protected field run; the root model maps only
+    // a footer PAGE field, to layout.pageNumbers, and keeps the stored text of any other.
+    const mapsPage = !root || footerParts.has(part)
+    let mappedPage = false
     for (const run of Array.from(element.getElementsByTagNameNS(w, 'r'))) for (const childNode of Array.from(run.childNodes)) {
       if (childNode.nodeType !== 1) continue
       const childElement = childNode as Element
@@ -425,15 +473,17 @@ export async function importDocx(bytes: Buffer, options: DocxImportOptions = {})
         if (kind === 'begin') fields.push({ instruction: '', result: false, page: false, start: run })
         else if (kind === 'separate' && field) {
           field.result = true; field.page = /^\s*PAGE\s*$/i.test(field.instruction)
-          if (field.page) { pageFieldRuns.add(field.start); mappedPageParts.add(part) }
+          if (field.page && mapsPage) { if (!root) pageFieldRuns.add(field.start); mappedPage = true; mappedPageParts.add(part) }
+          else if (field.page) pagePositionLoss()
         } else if (kind === 'end') {
           if (field && !field.result && /^\s*PAGE\s*$/i.test(field.instruction)) {
-            pageFieldRuns.add(field.start); mappedPageParts.add(part)
+            if (mapsPage) { if (!root) pageFieldRuns.add(field.start); mappedPage = true; mappedPageParts.add(part) }
+            else pagePositionLoss()
           }
           fields.pop()
         }
       } else if (childElement.localName === 'instrText' && field) field.instruction += childElement.textContent ?? ''
-      else if (['t', 'delText'].includes(childElement.localName!) && field?.result && field.page) pageResults.add(childElement)
+      else if (['t', 'delText'].includes(childElement.localName!) && field?.result && field.page && mapsPage) pageResults.add(childElement)
     }
 
     const visit = (node: Node, revision?: Element, hyperlink?: string) => {
@@ -481,7 +531,7 @@ export async function importDocx(bytes: Buffer, options: DocxImportOptions = {})
               text += '\n'
             } else if (item.localName === 'drawing') {
               flushText(); if(item.getElementsByTagNameNS('http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing','anchor').length) lose('FLOATING_DRAWING','Floating drawings become inline images.'); const value=image(item,part); if(value) {const inlineImage = { assetId: value.assetId, sha256: value.sha256, alt: value.alt, width: value.width, height: value.height };segments.push({text:'',inlineImage})}
-            } else if (item.localName === 'footnoteReference' || item.localName === 'endnoteReference') {
+            } else if (!root && (item.localName === 'footnoteReference' || item.localName === 'endnoteReference')) {
               flushText()
               const note = part === 'word/document.xml' ? readNote(item.localName === 'footnoteReference' ? 'footnote' : 'endnote', item.getAttributeNS(w, 'id')) : undefined
               if (note) segments.push({ text: '', note })
@@ -581,6 +631,8 @@ export async function importDocx(bytes: Buffer, options: DocxImportOptions = {})
     }
     const formatting=properties?child(properties,'pPrChange'):undefined
     if(formatting){document.changes.push({id:randomUUID(),kind:'paragraphFormat',authorId:0,authorName:'Imported author',importedAuthor:formatting.getAttributeNS(w,'author')??'Unknown imported author',createdAt:date(formatting.getAttributeNS(w,'date')),status:'pending',origin:'import',targetRunIds:[],targetBlockIds:[block.id],beforeParagraphStyle:readParagraphStyle(child(formatting,'pPr')),afterParagraphStyle:{...block.style}})}
+    if (root && mappedPage && !block.runs.some((run) => run.text || run.inlineImage) && (!block.style.alignment || block.style.alignment === 'center') && !block.changeId && !block.boundaryChangeId) pageCounterParagraphs.add(block)
+    if (root && mappedPage && (block.runs.some((run) => run.text.trim() || run.inlineImage) || block.style.alignment && block.style.alignment !== 'center')) lose('PAGE_FIELD_POSITION', 'A footer PAGE field shares authored text or a noncenter alignment; its cached result becomes the canonical page counter while the source position remains only in the preserved original.')
     return block
   }
   const date = (raw: string | null) =>
@@ -633,8 +685,8 @@ export async function importDocx(bytes: Buffer, options: DocxImportOptions = {})
     const inline = element.getElementsByTagNameNS('http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing', 'inline').item(0)
     const effects = element.getElementsByTagNameNS('http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing', 'effectExtent').item(0)
     const crop = element.getElementsByTagNameNS('http://schemas.openxmlformats.org/drawingml/2006/main', 'srcRect').item(0)
-    if (inline && ['distT','distB','distL','distR'].some(attribute => !inline.hasAttribute(attribute))) lose('IMAGE_DISTANCE_UNSPECIFIED', 'Omitted inline distances have differing application defaults. Export uses explicit zero distances; the original must pass native comparison before conversion is eligible.')
-    if (inline && ['distT','distB','distL','distR'].some(attribute => number(inline.getAttribute(attribute)) !== 0) || effects && ['t','b','l','r'].some(attribute => number(effects.getAttribute(attribute)) !== 0) || crop && ['t','b','l','r'].some(attribute => number(crop.getAttribute(attribute)) !== 0)) lose('IMAGE_PRESENTATION_UNSUPPORTED', 'Nonzero inline distances, drawing effects and image cropping require a presentation model. Preserve the original; this candidate is not fidelity eligible.')
+    if (!root && inline && ['distT','distB','distL','distR'].some(attribute => !inline.hasAttribute(attribute))) lose('IMAGE_DISTANCE_UNSPECIFIED', 'Omitted inline distances have differing application defaults. Export uses explicit zero distances; the original must pass native comparison before conversion is eligible.')
+    if (!root && (inline && ['distT','distB','distL','distR'].some(attribute => number(inline.getAttribute(attribute)) !== 0) || effects && ['t','b','l','r'].some(attribute => number(effects.getAttribute(attribute)) !== 0) || crop && ['t','b','l','r'].some(attribute => number(crop.getAttribute(attribute)) !== 0))) lose('IMAGE_PRESENTATION_UNSUPPORTED', 'Nonzero inline distances, drawing effects and image cropping require a presentation model. Preserve the original; this candidate is not fidelity eligible.')
     const drawing = element
       .getElementsByTagNameNS('http://schemas.openxmlformats.org/drawingml/2006/main', 'blip')
       .item(0)
@@ -697,7 +749,7 @@ export async function importDocx(bytes: Buffer, options: DocxImportOptions = {})
   }
   const sectionEnds: Array<{end: number; element: Element | undefined}> = []
   const parseBlocks = (container: Element, part = 'word/document.xml', depth = 0): DocumentBlock[] => {
-    if (depth > 8) throw new WordCodecError('DOCUMENT_NESTING_LIMIT', 'Nested tables exceed eight levels.', 413)
+    if (!root && depth > 8) throw new WordCodecError('DOCUMENT_NESTING_LIMIT', 'Nested tables exceed eight levels.', 413)
     const result: DocumentBlock[] = []
     for (const node of Array.from(container.childNodes)) {
       if (node.nodeType !== 1) continue
@@ -711,7 +763,14 @@ export async function importDocx(bytes: Buffer, options: DocxImportOptions = {})
         const properties = child(element, 'pPr'); const section = properties ? child(properties, 'sectPr') : undefined
         if (section && container === body) sectionEnds.push({ end: result.length, element: section })
       } else if (element.localName === 'tbl') {
-        const rows = direct(element, 'tr').map((row) => ({
+        // Root model cells hold their direct paragraphs only, without row or cell presentation.
+        const rows: DocumentTable['rows'] = root ? direct(element, 'tr').map((row) => ({
+          id: randomUUID(),
+          cells: direct(row, 'tc').map((cell) => ({
+            id: randomUUID(),
+            paragraphs: direct(cell, 'p').map((value) => paragraph(value, part)),
+          })),
+        })) : direct(element, 'tr').map((row) => ({
           id: randomUUID(),
           keepTogether: enabled(child(row, 'trPr') ?? row, 'cantSplit'),
           repeatHeader: enabled(child(row, 'trPr') ?? row, 'tblHeader'),
@@ -753,14 +812,14 @@ export async function importDocx(bytes: Buffer, options: DocxImportOptions = {})
           )
         for (const row of rows)
           for (const cell of row.cells)
-            if (!cell.blocks.length)
-              cell.blocks.push({
+            if (!cellBlocks(cell).length)
+              (cell.blocks ?? cell.paragraphs).push({
                 type: 'paragraph',
                 id: randomUUID(),
                 style: {},
                 runs: [{ id: randomUUID(), text: '', style: {} }],
               })
-        result.push({ type: 'table', id: randomUUID(), widths, rows, presentation: readTablePresentation(child(element, 'tblPr'), lose) })
+        result.push(root ? { type: 'table', id: randomUUID(), widths, rows } : { type: 'table', id: randomUUID(), widths, rows, presentation: readTablePresentation(child(element, 'tblPr'), lose) })
       } else if (element.localName === 'sdt') {
         const content = child(element, 'sdtContent')
         if (content) result.push(...parseBlocks(content,part,depth + 1))
@@ -773,17 +832,17 @@ export async function importDocx(bytes: Buffer, options: DocxImportOptions = {})
   const baseLayout = defaultLayout(); baseLayout.pageNumbers=false; if(fonts.length)baseLayout.embeddedFontFaces=fonts.flatMap(font=>(['regular','bold','italic','boldItalic'] as const).flatMap(slot=>{const face=font[slot];return face?[{family:font.family,slot,sha256:face.sha256,fontKey:face.fontKey}]:[]})); if (normal?.font) baseLayout.font = normal.font; if (normal?.size) baseLayout.fontSize = normal.size
   const readSectionLayout = (section: Element | undefined): {layout:DocumentLayout;stories:{header?:WordDocument;footer?:WordDocument}} => {
     const layout = structuredClone(baseLayout);const stories:{header?:WordDocument;footer?:WordDocument}={}; if (!section) return {layout,stories}
-    const columns = child(section, 'cols')
+    const columns = root ? undefined : child(section, 'cols')
     if (columns && !direct(columns, 'col').length && columns.getAttributeNS(w, 'equalWidth') !== '0') layout.columns = { count: number(columns.getAttributeNS(w, 'num'), 1), gap: number(columns.getAttributeNS(w, 'space'), 720) / 15 }
     const size = child(section, 'pgSz')
     if (size) { layout.width = number(size.getAttributeNS(w, 'w'), 11910) / 15; layout.height = number(size.getAttributeNS(w, 'h'), 16845) / 15 }
     const margin = child(section, 'pgMar'); if (margin) layout.margins = ['top','right','bottom','left'].map((key) => number(margin.getAttributeNS(w, key), 1140) / 15) as DocumentLayout['margins']
-    if (margin) { layout.headerDistance = number(margin.getAttributeNS(w, 'header'), 360) / 15; layout.footerDistance = number(margin.getAttributeNS(w, 'footer'), 360) / 15; layout.gutter = number(margin.getAttributeNS(w, 'gutter'), 0) / 15 }
+    if (margin && !root) { layout.headerDistance = number(margin.getAttributeNS(w, 'header'), 360) / 15; layout.footerDistance = number(margin.getAttributeNS(w, 'footer'), 360) / 15; layout.gutter = number(margin.getAttributeNS(w, 'gutter'), 0) / 15 }
     const relations = relationships('word/document.xml')
     for (const story of ['header','footer'] as const) {
       const refs = direct(section, `${story}Reference`); const ref = refs.find((reference)=>reference.getAttributeNS(w,'type')==='default') ?? refs[0]; const target = ref ? relations.get(ref.getAttributeNS(r, 'id')!) : undefined
       if (target && !target.external && files.has(target.target)) {
-        const root = parseDocumentXml(files.get(target.target)!);if(story==='footer')footerParts.add(target.target);const storyDocument=makeDocument();storyDocument.layout={...structuredClone(layout),header:[],footer:[]};storyDocument.blocks=parseBlocks(root.documentElement!,target.target);stories[story]=storyDocument;layout[story]=storyDocument.blocks.filter((block):block is DocumentParagraph=>block.type==='paragraph')
+        const storyXml = parseDocumentXml(files.get(target.target)!);if(story==='footer')footerParts.add(target.target);const storyDocument=makeDocument();storyDocument.layout={...structuredClone(layout),header:[],footer:[]};storyDocument.blocks=parseBlocks(storyXml.documentElement!,target.target);stories[story]=storyDocument;layout[story]=storyDocument.blocks.filter((block):block is DocumentParagraph=>block.type==='paragraph'&&!(story==='footer'&&pageCounterParagraphs.has(block)))
         if (story === 'footer') layout.pageNumbers = mappedPageParts.has(target.target)
       }
     }
@@ -796,8 +855,8 @@ export async function importDocx(bytes: Buffer, options: DocxImportOptions = {})
     const {layout,stories} = readSectionLayout(entry.element)
     const rawBreak = entry.element ? val(child(entry.element, 'type')) ?? 'nextPage' : 'nextPage'
     const breakAfter = rawBreak === 'continuous' ? 'continuous' : 'nextPage'
-    if (rawBreak !== 'continuous' && rawBreak !== 'nextPage') lose('SOURCE_SECTION_BREAK', 'Odd/even-page and column section breaks require explicit conversion handling.')
-    if (entry.end > sectionStart || !sections.length) sections.push({ start: sectionStart, end: entry.end, breakAfter, document: { ...document, blocks: document.blocks.slice(sectionStart, entry.end), layout },stories })
+    if (!root && rawBreak !== 'continuous' && rawBreak !== 'nextPage') lose('SOURCE_SECTION_BREAK', 'Odd/even-page and column section breaks require explicit conversion handling.')
+    if (entry.end > sectionStart || !sections.length) sections.push(root ? { start: sectionStart, end: entry.end, document: { ...document, blocks: document.blocks.slice(sectionStart, entry.end), layout },stories } : { start: sectionStart, end: entry.end, breakAfter, document: { ...document, blocks: document.blocks.slice(sectionStart, entry.end), layout },stories })
     sectionStart = entry.end
   }
   document.layout = sections[0]?.document.layout ?? baseLayout
@@ -835,14 +894,14 @@ export async function importDocx(bytes: Buffer, options: DocxImportOptions = {})
     const paragraphs = paragraphsOf(item, true); const blocks = new Set(paragraphs.map((block) => block.id)); const runs = new Set(paragraphs.flatMap((block) => block.runs.map((run) => run.id)))
     return { ...item, changes: document.changes.filter((change) => change.targetRunIds.every((id) => runs.has(id)) && (change.targetBlockIds ?? []).every((id) => blocks.has(id))), comments: document.comments.filter((comment) => comment.anchors.every((anchor) => runs.has(anchor.runId))) }
   }
-  for (const section of sections) { section.document = retainReview(section.document); validateDocument(section.document);for(const kind of ['header','footer'] as const){const story=section.stories?.[kind];if(story){section.stories![kind]=retainReview(story);validateDocument(section.stories![kind])}} }
+  for (const section of sections) { section.document = retainReview(section.document); profile.validateDocument(section.document);for(const kind of ['header','footer'] as const){const story=section.stories?.[kind];if(story){section.stories![kind]=retainReview(story);profile.validateDocument(section.stories![kind])}} }
   const storyCommentIds=new Set(sections.flatMap((section)=>Object.values(section.stories??{}).flatMap((story)=>story.comments.map((comment)=>comment.id))))
   if(storyCommentIds.size)lose('HEADER_FOOTER_COMMENTS','Word ignores comment ranges in header/footer stories. They remain canonical imported annotations and in the original, with explicit review-sidecar export.',storyCommentIds.size)
   const retainedCommentIds = new Set(sections.flatMap((section) => [...section.document.comments,...Object.values(section.stories??{}).flatMap((story)=>story.comments)].map((comment) => comment.id)))
   const omittedComments = document.comments.filter((comment) => !retainedCommentIds.has(comment.id))
   if (omittedComments.length) lose('CROSS_SECTION_COMMENT', 'Comments spanning section documents remain in the preserved original for reconciliation.', omittedComments.length)
-  const compatibleDocument = retainReview(document); validateDocument(compatibleDocument)
-  return {document: compatibleDocument,sections,styleDefinitions,fonts,assets,losses:Array.from(losses.values()),detected}
+  const compatibleDocument = retainReview(document); profile.validateDocument(compatibleDocument)
+  return root ? {document: compatibleDocument,sections,styleDefinitions,assets,losses:Array.from(losses.values()),detected} : {document: compatibleDocument,sections,styleDefinitions,fonts,assets,losses:Array.from(losses.values()),detected}
 }
 
 function imageSize(

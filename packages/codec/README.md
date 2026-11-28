@@ -83,6 +83,9 @@ parse the Markdown with a Markdown library and map its tree to a `WordDocument`
 
 ## API
 
+The root entry is deprecated and its model-specific exports are removed in 2.0
+(see the end of this file); `./exchange` exports the same names with its richer model.
+
 | Export | Description |
 | --- | --- |
 | `importDocx(bytes, { limits? })` | DOCX bytes → `DocxConversion` `{ document, sections, styleDefinitions, assets, losses, detected }`. Rejects unsafe or malformed packages with `WordCodecError`. `limits` overrides the per-part XML limits. |
@@ -138,3 +141,12 @@ which preserves the final PR 46 model for embedded fonts, nested table blocks,
 section presentation and precise review snapshots. Its decoded model is richer
 than the stable root API; choose that entry explicitly rather than treating the
 two models as interchangeable. The root API remains compatible with 1.0.1. See [UPSTREAM.md](UPSTREAM.md) for exact source and test evidence.
+
+The root API is a projection of the `./exchange` implementation onto its 1.x
+model and is **deprecated**: its model-specific exports are removed in 2.0. New
+code should import from `@hivemagnus/canvas-word-codec/exchange`. That model is
+stricter as well as richer (run revisions need matching links and both
+snapshots; images and fields cannot be reviewed), so re-validate stored root
+documents with its `validateDocument` before switching. The shared helpers
+(`WordCodecError`, package validation, ZIP, theme, `measureDocx`,
+`CODEC_VERSION`) are not deprecated.

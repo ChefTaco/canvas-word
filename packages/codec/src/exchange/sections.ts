@@ -1,5 +1,6 @@
 import { XMLSerializer, type Element } from '@xmldom/xmldom'
-import { exportDocx, noteSeparators, noteSettings, type ExportMode } from './export.js'
+import { writeDocx, noteSeparators, noteSettings, type ExportMode } from './export.js'
+import { EXCHANGE_PROFILE, type CodecProfile } from './profile.js'
 import type { WordDocument } from './model.js'
 import type { DocxAsset } from './export.js'
 import type { WordStories } from './stories.js'
@@ -20,14 +21,26 @@ const serialize = (element: Element) => new XMLSerializer().serializeToString(el
 /** Merge independently validated scene packages without flattening their review,
  * assets or section stories. All part, relationship and numeric identities are rebased. */
 export async function exportDocxSections(input: WordPackageInput, mode: ExportMode): Promise<Buffer> {
-  if (input.sections.some(section => section.document.compatibilityMode !== input.sections[0]?.document.compatibilityMode)) throw new WordCodecError('EXPORT_COMPATIBILITY_CONFLICT','Sections cannot replace document-wide compatibility settings.',409)
+  return writeDocxSections(EXCHANGE_PROFILE, input, mode)
+}
+/**
+ * @internal `exportDocxSections` for a profile. The root profile keeps its established 1.x
+ * package: every section keeps its own header and footer parts and its own prefixed copy of
+ * each named style, and each section break gets a paragraph of its own.
+ */
+export async function writeDocxSections(profile: CodecProfile, input: WordPackageInput, mode: ExportMode): Promise<Buffer> {
+  const root = profile.root
+  /** Whether a style reference names one of the shared definitions (exchange only). */
+  const shared = (id: string | null) => !root && Boolean(input.styleDefinitions?.[id!])
+  const approvedFonts = root ? undefined : input.approvedFonts
+  if (!root && input.sections.some(section => section.document.compatibilityMode !== input.sections[0]?.document.compatibilityMode)) throw new WordCodecError('EXPORT_COMPATIBILITY_CONFLICT','Sections cannot replace document-wide compatibility settings.',409)
   const nativeRanges=input.sections.reduce((count,section)=>count+section.document.comments.length,0)
   if(mode==='retain-review'&&nativeRanges>32767)throw new WordCodecError('EXPORT_COMMENT_RANGE_LIMIT','Word supports at most 32767 native comment ranges per document. Resolve review or export an explicit final/original projection with review sidecar.',409,{nativeRanges,maximum:32767})
   // Single-scene export supplies blank stories to clear Word inheritance. A
   // package that never owns that story needs neither a reference nor a part;
   // retaining those placeholders would manufacture paragraphs on reimport.
   // If any scene owns the story, keep every clearing reference unchanged.
-  const absentStories = new Set<string>(['header', 'footer'].filter(kind =>
+  const absentStories = new Set<string>(root ? [] : ['header', 'footer'].filter(kind =>
     input.sections.every(section => {
       const blocks = kind === 'header'
         ? section.stories?.header?.blocks ?? section.document.layout.header
@@ -57,7 +70,7 @@ export async function exportDocxSections(input: WordPackageInput, mode: ExportMo
   const noteIndex = { footnote: 0, endnote: 0 }
   for (let sectionIndex = 0; sectionIndex < input.sections.length; sectionIndex++) {
     const source = await validateDocxPackage(
-      await exportDocx(input.sections[sectionIndex].document, mode, input.assets, input.sections[sectionIndex].stories,input.styleDefinitions,input.approvedFonts),
+      await writeDocx(profile, input.sections[sectionIndex].document, mode, input.assets, input.sections[sectionIndex].stories,input.styleDefinitions,approvedFonts),
       true,
     )
     const sourceDefaults=parseDocumentXml(source.get('word/styles.xml')!).getElementsByTagNameNS(w,'docDefaults').item(0)
@@ -126,7 +139,7 @@ export async function exportDocxSections(input: WordPackageInput, mode: ExportMo
     for (let index = 0; index < styleElements.length; index++) {
       const element = styleElements.item(index)!
       const originalId=element.getAttribute('w:styleId')!
-      if (input.styleDefinitions?.[originalId]) {
+      if (shared(originalId)) {
         if (sectionIndex === 0) styles.push(serialize(element))
         continue
       }
@@ -135,7 +148,7 @@ export async function exportDocxSections(input: WordPackageInput, mode: ExportMo
       const name = element.getElementsByTagNameNS(w, 'name').item(0)
       if (name && !input.styleDefinitions?.[originalId]) name.setAttribute('w:val', `${prefix}-${name.getAttribute('w:val')}`)
       const based = element.getElementsByTagNameNS(w, 'basedOn').item(0)
-      if (based && !input.styleDefinitions?.[based.getAttribute('w:val')!]) based.setAttribute('w:val', `${prefix}-${based.getAttribute('w:val')}`)
+      if (based && !shared(based.getAttribute('w:val'))) based.setAttribute('w:val', `${prefix}-${based.getAttribute('w:val')}`)
       styles.push(serialize(element))
     }
     // One footnotes/endnotes part serves every section: renumber notes and
@@ -179,7 +192,7 @@ export async function exportDocxSections(input: WordPackageInput, mode: ExportMo
       if (
         element.namespaceURI === w &&
         ['pStyle','rStyle'].includes(element.localName!) &&
-        !input.styleDefinitions?.[element.getAttribute('w:val')!] &&
+        !shared(element.getAttribute('w:val')) &&
         !element.getAttribute('w:val')?.startsWith(prefix + '-')
       )
         element.setAttribute('w:val', `${prefix}-${element.getAttribute('w:val')}`)
@@ -206,7 +219,7 @@ export async function exportDocxSections(input: WordPackageInput, mode: ExportMo
       body.push(
         `<w:p><w:pPr><w:pStyle w:val="${prefix}-Heading1"/></w:pPr><w:r><w:t xml:space="preserve">${escapeXml(input.sections[sectionIndex].title)}</w:t></w:r></w:p>`,
       )
-    const breakAfter = input.sections[sectionIndex].breakAfter ?? (input.sections[sectionIndex + 1]?.startsSection === false ? 'continuous' : undefined)
+    const breakAfter = (root ? undefined : input.sections[sectionIndex].breakAfter) ?? (input.sections[sectionIndex + 1]?.startsSection === false ? 'continuous' : undefined)
     if (breakAfter) {
       const type = doc.createElementNS(w, 'w:type')
       type.setAttribute('w:val', breakAfter)
@@ -215,14 +228,16 @@ export async function exportDocxSections(input: WordPackageInput, mode: ExportMo
     }
     const children = Array.from(sourceBody.childNodes).filter((node): node is Element => node.nodeType === 1 && node !== section)
     const last = children.at(-1)
-    if (sectionIndex !== input.sections.length - 1 && last?.namespaceURI === w && last.localName === 'p') {
+    // The section break joins the section's last paragraph (the root profile adds one).
+    const joinsLast = !root && sectionIndex !== input.sections.length - 1 && last?.namespaceURI === w && last.localName === 'p'
+    if (joinsLast) {
       let properties = Array.from(last.childNodes).find((node): node is Element => node.nodeType === 1 && 'namespaceURI' in node && node.namespaceURI === w && 'localName' in node && node.localName === 'pPr')
       if (!properties) { properties = doc.createElementNS(w, 'w:pPr'); last.insertBefore(properties, last.firstChild) }
       properties.appendChild(section)
     }
     for (const child of children) body.push(serialize(child))
     if (sectionIndex === input.sections.length - 1) body.push(serialize(section))
-    else if (last?.namespaceURI !== w || last.localName !== 'p') body.push(`<w:p><w:pPr>${serialize(section)}</w:pPr></w:p>`)
+    else if (!joinsLast) body.push(`<w:p><w:pPr>${serialize(section)}</w:pPr></w:p>`)
     const sourceTypes = parseDocumentXml(source.get('[Content_Types].xml')!).getElementsByTagNameNS(
       ct,
       'Override',
@@ -280,9 +295,9 @@ export async function exportDocxSections(input: WordPackageInput, mode: ExportMo
               style.setAttribute('w:val', 'Normal')
               properties.insertBefore(style, properties.firstChild)
             }
-            if (!input.styleDefinitions?.[style.getAttribute('w:val')!]) style.setAttribute('w:val', `${prefix}-${style.getAttribute('w:val')}`)
+            if (!shared(style.getAttribute('w:val'))) style.setAttribute('w:val', `${prefix}-${style.getAttribute('w:val')}`)
           }
-          for(const reference of Array.from(storyDoc.getElementsByTagNameNS(w,'rStyle')))if(!input.styleDefinitions?.[reference.getAttribute('w:val')!])reference.setAttribute('w:val',`${prefix}-${reference.getAttribute('w:val')}`)
+          for(const reference of Array.from(storyDoc.getElementsByTagNameNS(w,'rStyle')))if(!shared(reference.getAttribute('w:val')))reference.setAttribute('w:val',`${prefix}-${reference.getAttribute('w:val')}`)
           for (const number of Array.from(storyDoc.getElementsByTagNameNS(w, 'numId')))
             number.setAttribute('w:val', numberMap.get(number.getAttribute('w:val')!)!)
           for (const element of Array.from(storyDoc.getElementsByTagName('*'))) {
@@ -306,7 +321,7 @@ export async function exportDocxSections(input: WordPackageInput, mode: ExportMo
     )
   relation('styles', 'styles.xml')
   relation('settings', 'settings.xml')
-  const fonts = embeddedFontParts(input.approvedFonts ?? [])
+  const fonts = embeddedFontParts(approvedFonts ?? [])
   files.push(...fonts.files)
   if (fonts.files.length) relation('fontTable', 'fontTable.xml')
   if (numbers.length) {

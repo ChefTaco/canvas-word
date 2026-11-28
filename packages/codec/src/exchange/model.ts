@@ -176,8 +176,13 @@ export function visibleParagraph(block: DocumentParagraph, changes: DocumentChan
   return view === 'markup' || (view === 'original' ? !insertion : insertion)
 }
 export function paragraphStyle(block: DocumentParagraph, changes: DocumentChange[], view: DocumentView): ParagraphStyle {
+  return projectedParagraphStyle(block, changes, view, true)
+}
+/** @internal With `strict` (the exchange model) a pending paragraph formatting revision must
+ * carry its previous properties; the root 1.x model falls back to the current ones. */
+export function projectedParagraphStyle(block: DocumentParagraph, changes: DocumentChange[], view: DocumentView, strict: boolean): ParagraphStyle {
   const change = changes.find((item) => item.kind === 'paragraphFormat' && item.targetBlockIds?.includes(block.id) && item.status === 'pending')
-  if (change && view === 'original') { if (!change.beforeParagraphStyle) throw new Error('Paragraph formatting revision has no previous property snapshot'); return change.beforeParagraphStyle }
+  if (change && view === 'original') { if (!change.beforeParagraphStyle) { if (strict) throw new Error('Paragraph formatting revision has no previous property snapshot'); return block.style } return change.beforeParagraphStyle }
   return block.style
 }
 /** Physical identities remain stable even when a projected paragraph mark is absent. */
@@ -206,10 +211,17 @@ export function visibleRun(run: DocumentRun, changes: DocumentChange[], view: Do
   return view === 'markup' || (view === 'original' ? change.kind === 'deletion' : change.kind === 'insertion')
 }
 export function runStyle(run: DocumentRun, changes: DocumentChange[], view: DocumentView): TextStyle {
+  return projectedRunStyle(run, changes, view, true)
+}
+/** @internal With `strict` (the exchange model) a pending run formatting revision must carry
+ * its previous properties; the root 1.x model falls back to the current ones. */
+export function projectedRunStyle(run: DocumentRun, changes: DocumentChange[], view: DocumentView, strict: boolean): TextStyle {
   const change = changes.find((item) => item.kind === 'format' && item.targetRunIds.includes(run.id) && item.status === 'pending')
-  if (change && view === 'original') { if (!change.beforeStyle) throw new Error('Run formatting revision has no previous property snapshot'); return change.beforeStyle }
+  if (change && view === 'original') { if (!change.beforeStyle) { if (strict) throw new Error('Run formatting revision has no previous property snapshot'); return run.style } return change.beforeStyle }
   return run.style
 }
 
-export function logicalParagraphs(paragraphs:DocumentParagraph[],changes:DocumentChange[],view:DocumentView):DocumentParagraph[]{return paragraphGroups(paragraphs,changes,view).map((group)=>({...group[0],style:paragraphStyle(group[0],changes,view),runs:group.flatMap((block)=>block.runs)}))}
+export function logicalParagraphs(paragraphs:DocumentParagraph[],changes:DocumentChange[],view:DocumentView):DocumentParagraph[]{return projectedLogicalParagraphs(paragraphs,changes,view,true)}
+/** @internal `logicalParagraphs` with the snapshot rule of `projectedParagraphStyle`. */
+export function projectedLogicalParagraphs(paragraphs:DocumentParagraph[],changes:DocumentChange[],view:DocumentView,strict:boolean):DocumentParagraph[]{return paragraphGroups(paragraphs,changes,view).map((group)=>({...group[0],style:projectedParagraphStyle(group[0],changes,view,strict),runs:group.flatMap((block)=>block.runs)}))}
 export function exchangeDocument(value:unknown):string{const normalize=(item:unknown):unknown=>Array.isArray(item)?item.map(normalize):item&&typeof item==='object'?Object.fromEntries(Object.entries(item).filter(([,child])=>child!==undefined).sort(([a],[b])=>a<b?-1:a>b?1:0).map(([key,child])=>[key,normalize(child)])):item;return JSON.stringify(normalize(value))}
