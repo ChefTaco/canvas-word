@@ -234,8 +234,9 @@ export async function writeDocx(profile: CodecProfile, raw: WordDocument, mode: 
           const appearance = cell.presentation ?? {}; const gridWidth = block.widths[index]; if (gridWidth===undefined) throw new WordCodecError('EXPORT_TABLE_GRID','Cell has no table-grid width.',422)
           const width = appearance.width
           const properties = root ? `<w:tcW w:w="${twips(gridWidth)}" w:type="dxa"/>` : (width?`<w:tcW w:w="${Math.round(width.value*(width.type==='percent'?50:width.type==='absolute'?15:1))}" w:type="${width.type==='percent'?'pct':width.type==='absolute'?'dxa':'auto'}"/>`: '') + (appearance.borders?bordersXml(appearance.borders,'tcBorders'):'') + (appearance.shading?shadingXml(appearance.shading):'') + (appearance.margins?marginsXml(appearance.margins,'tcMar'):'') + (appearance.verticalAlignment?`<w:vAlign w:val="${appearance.verticalAlignment}"/>`:'')
-          const blocks = cellBlocks(cell); const content = renderBlocks(blocks).join(''); const last = blocks.at(-1)
-          return `<w:tc><w:tcPr>${properties}</w:tcPr>${content}${last?.type==='paragraph'?'':'<w:p/>'}</w:tc>`
+          // A cell must end with a paragraph, also when its last paragraphs are hidden in this view.
+          const blocks = cellBlocks(cell); const rendered = renderBlocks(blocks).filter(Boolean); const content = rendered.join(''); const last = blocks.at(-1)
+          return `<w:tc><w:tcPr>${properties}</w:tcPr>${content}${last?.type==='paragraph'&&/^<w:p[ />]/.test(rendered.at(-1) ?? '')?'':'<w:p/>'}</w:tc>`
         }).join('')}</w:tr>`
       }).join('')}</w:tbl>`)
     }

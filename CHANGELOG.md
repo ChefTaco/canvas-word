@@ -47,6 +47,13 @@ independently (tags `engine-vX.Y.Z` and `codec-vX.Y.Z`).
   the footer part stays valid; the root API already did this.
 - `./exchange` reports `SOURCE_OOXML_PROPERTY_ORDER` with the root API's
   message ("… and codec output is rebuilt in canonical order").
+- Fix (both entries, export): a table cell whose paragraphs are all hidden in
+  the exported view (for example a pending inserted paragraph in `'original'`
+  mode) gets an empty paragraph; it used to be written as an empty, invalid
+  `w:tc`.
+- `./exchange` import: the nesting limit error (`DOCUMENT_NESTING_LIMIT`) now
+  reads "Nested tables and content controls exceed eight levels.", since nested
+  content controls count toward it too. The root API has no such limit.
 
 #### Upgrade notes
 

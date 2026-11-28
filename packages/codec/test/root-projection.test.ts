@@ -5,7 +5,10 @@
 // digest of the outcome (documents, losses, package parts, or the error) must match
 // test/golden/codec-1.2.0.json.
 //
-// Regenerate the golden file only from the published 1.2.0 package, never from this source:
+// Every digest is the 1.2.0 outcome except the cases listed under `updated`: those changed on
+// purpose (the reason names the fix in test/root-divergences.test.ts), and their digests are
+// taken from this source when the file is regenerated. Regenerate it only from the published
+// 1.2.0 package:
 //   npm pack @hivemagnus/canvas-word-codec@1.2.0 && mkdir -p .golden-source && tar -xzf hivemagnus-canvas-word-codec-1.2.0.tgz -C .golden-source
 //   CODEC_GOLDEN_FROM=.golden-source/package npx vitest run test/root-projection.test.ts
 // (run in packages/codec; .golden-source sits inside the workspace so its dependencies resolve).
@@ -63,6 +66,7 @@ async function cases(): Promise<Case[]> {
 }
 
 type Digests = { ids: string[]; root: string[]; exchange: string[] };
+type Golden = { cases: number; updated: Record<'root' | 'exchange', Record<string, string>>; root: string; exchange: string };
 async function digests(apis: { root: Api; exchange: Api }): Promise<Digests> {
   const result: Digests = { ids: (await cases()).map((item) => item.id), root: [], exchange: [] };
   for (const entry of ['root', 'exchange'] as const) for (const item of await cases()) result[entry].push(await outcome(entry, apis[entry], item.call));
@@ -75,14 +79,18 @@ describe('root projection over ./exchange', () => {
     if (source) {
       const base = pathToFileURL(resolve(source, 'dist')).href;
       const golden = await digests({ root: await import(`${base}/index.js`), exchange: await import(`${base}/exchange/index.js`) });
-      writeFileSync(goldenPath, JSON.stringify({ source: '@hivemagnus/canvas-word-codec@1.2.0', cases: golden.ids.length, root: golden.root.join(' '), exchange: golden.exchange.join(' ') }) + '\n');
+      const { updated } = JSON.parse(readFileSync(goldenPath, 'utf8')) as Golden;
+      const current = await digests({ root: root as unknown as Api, exchange: exchange as unknown as Api });
+      for (const entry of ['root', 'exchange'] as const) for (const id of Object.keys(updated[entry])) {
+        const index = golden.ids.indexOf(id); if (index < 0) throw new Error(`Unknown updated case ${id}`);
+        golden[entry][index] = current[entry][index]!;
+      }
+      writeFileSync(goldenPath, JSON.stringify({ source: '@hivemagnus/canvas-word-codec@1.2.0', cases: golden.ids.length, updated, root: golden.root.join(' '), exchange: golden.exchange.join(' ') }, null, 1).replace(/\n {2,}/g, ' ') + '\n');
     }
-    const golden = JSON.parse(readFileSync(goldenPath, 'utf8')) as { cases: number; root: string; exchange: string };
+    const golden = JSON.parse(readFileSync(goldenPath, 'utf8')) as Golden;
     const actual = await digests({ root: root as unknown as Api, exchange: exchange as unknown as Api });
     expect(actual.ids.length).toBe(golden.cases);
-    for (const entry of ['root', 'exchange'] as const) {
-      const expected = golden[entry].split(' ');
-      expect(actual[entry].flatMap((digest, index) => digest === expected[index] ? [] : [actual.ids[index]])).toEqual([]);
-    }
+    const mismatches = (entry: 'root' | 'exchange') => { const expected = golden[entry].split(' '); return actual[entry].flatMap((digest, index) => digest === expected[index] ? [] : [actual.ids[index]]); };
+    expect({ root: mismatches('root'), exchange: mismatches('exchange') }).toEqual({ root: [], exchange: [] });
   }, 300_000);
 });

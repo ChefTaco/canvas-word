@@ -41,6 +41,19 @@ describe.each([['root', root], ['exchange', exchange]] as const)('%s entry', (_n
     expect(await part(await api.exportDocx(source, 'final'), 'word/footer1.xml')).toContain('Inserted footer');
   });
 
+  it('keeps a paragraph in a table cell whose paragraphs are all hidden in the exported view', async () => {
+    const inserted = paragraph('cell-p', 'Inserted cell text');
+    inserted.changeId = 'cell-ins';
+    const source = document([{ type: 'table', id: 't', widths: [100, 100], rows: [{ id: 'row', cells: [{ id: 'c1', paragraphs: [paragraph('kept', 'Kept')] }, { id: 'c2', paragraphs: [inserted] }] }] }]);
+    source.changes.push({ id: 'cell-ins', kind: 'paragraphInsertion', authorName: 'Reviewer', createdAt: at, status: 'pending', targetRunIds: [], targetBlockIds: ['cell-p'] });
+    const original = await api.exportDocx(source, 'original');
+    const cells = (await part(original, 'word/document.xml')).match(/<w:tc>.*?<\/w:tc>/g)!;
+    expect(cells).toHaveLength(2);
+    expect(cells[1]).toMatch(/<\/w:tcPr><w:p\/><\/w:tc>$/);
+    expect(root.paragraphsOf((await api.importDocx(original)).document).map((block) => block.runs.map((run) => run.text).join(''))).toEqual(['Kept', '']);
+    expect(await part(await api.exportDocx(source, 'final'), 'word/document.xml')).toContain('Inserted cell text');
+  });
+
   it('keeps both the named style and the outline level of a named heading paragraph', async () => {
     const definitions = { ParaA: { paragraph: { after: 4 }, run: { italic: true }, label: 'Para A' } };
     const bytes = await api.exportDocx(document([paragraph('named', 'Named heading', { name: 'ParaA', heading: 2 }), paragraph('plain', 'Plain heading', { heading: 3 })]), 'final', new Map(), undefined, definitions);
@@ -64,6 +77,18 @@ describe.each([['root', root], ['exchange', exchange]] as const)('%s entry', (_n
   it('reports out-of-order source paragraph properties with one message', async () => {
     const imported = await importPackage(api, '<w:p><w:pPr><w:jc w:val="left"/><w:ind w:left="120"/></w:pPr><w:r><w:t>Out of order</w:t></w:r></w:p>');
     expect(imported.losses.find((loss) => loss.code === 'SOURCE_OOXML_PROPERTY_ORDER')?.message).toBe('Source paragraph property ordering is not schema-valid; supported values are converted, original XML is retained, and codec output is rebuilt in canonical order.');
+  });
+});
+
+describe('content-control nesting', () => {
+  const nested = '<w:sdt><w:sdtContent>'.repeat(10) + '<w:p><w:r><w:t>Deep</w:t></w:r></w:p>' + '</w:sdtContent></w:sdt>'.repeat(10);
+  it('./exchange names content controls in its nesting limit error', async () => {
+    await expect(importPackage(exchange, nested)).rejects.toMatchObject({ code: 'DOCUMENT_NESTING_LIMIT', message: 'Nested tables and content controls exceed eight levels.' });
+  });
+  it('the root model, which does not nest cell content, has no such limit', async () => {
+    const imported = await importPackage(root, nested);
+    expect(root.paragraphsOf(imported.document).map((block) => block.runs[0]!.text)).toEqual(['Deep']);
+    expect(imported.losses.map((loss) => loss.code)).toEqual(['sdt']);
   });
 });
 

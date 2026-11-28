@@ -749,7 +749,7 @@ export async function readDocx(profile: CodecProfile, bytes: Buffer, options: Do
   }
   const sectionEnds: Array<{end: number; element: Element | undefined}> = []
   const parseBlocks = (container: Element, part = 'word/document.xml', depth = 0): DocumentBlock[] => {
-    if (!root && depth > 8) throw new WordCodecError('DOCUMENT_NESTING_LIMIT', 'Nested tables exceed eight levels.', 413)
+    if (!root && depth > 8) throw new WordCodecError('DOCUMENT_NESTING_LIMIT', 'Nested tables and content controls exceed eight levels.', 413)
     const result: DocumentBlock[] = []
     for (const node of Array.from(container.childNodes)) {
       if (node.nodeType !== 1) continue
