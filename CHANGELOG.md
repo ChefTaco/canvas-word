@@ -5,6 +5,69 @@ independently (tags `engine-vX.Y.Z` and `codec-vX.Y.Z`).
 
 ## Unreleased
 
+### @hivemagnus/canvas-word-codec
+
+- The root API is now a projection of the `./exchange` implementation instead
+  of a second copy of it: model helpers, validation, styles, stories, import,
+  export and multi-section export run one shared implementation, with the
+  root entry's narrower 1.x model applied as a profile. Fixes now land once.
+  Outputs are unchanged except for the fixes below: a golden test compares
+  both entries with the published 1.2.0 package on 1,269 synthetic cases
+  (seeded documents for both models and DOCX packages with the features the
+  models treat differently).
+- Deprecated: everything the root entry (`@hivemagnus/canvas-word-codec`)
+  defines for its 1.x model is marked `@deprecated` for removal in 2.0:
+  `importDocx`, `exportDocx`, `exportDocxSections`, `validateDocument`,
+  `documentSchema`, `validateStyles`, `importedStyleId`, `composeWordStories`,
+  `namespaceDocument`, the model helpers (`defaultLayout`, `paragraphsOf`,
+  `logicalParagraphs`, `paragraphGroups`, `paragraphStyle`, `runStyle`,
+  `visibleParagraph`, `visibleRun`, `paragraphBoundaryVisible`,
+  `exchangeDocument`, `MAX_DOCUMENT_BYTES`) and the model types
+  (`WordDocument`, `DocumentBlock`, `TextStyle`, `ParagraphStyle`,
+  `DocxConversion`, `WordPackageInput`, `WordStories`,
+  `WordStyleDefinition(s)` and the rest). Use the same names from
+  `@hivemagnus/canvas-word-codec/exchange`. Package helpers shared by both
+  entries (`WordCodecError`, package validation, ZIP, theme, `measureDocx`,
+  `CODEC_VERSION`) are not deprecated. Nothing is removed in 1.x.
+- Fix (root import): `MULTISCRIPT_FONT_MAPPING` is no longer reported when a
+  run's East Asian or complex-script font is the same as its Latin font, as
+  Word writes it for most text (`./exchange` already did this).
+- Fix (root import): `bidi`, `rtl`, `titlePg` and `evenAndOddHeaders` switched
+  off (`w:val="0"`) are no longer reported as unsupported features, matching
+  `./exchange` and `measureDocx`.
+- Fix (root export): a paragraph with both a named style and a heading level
+  keeps its named style (`w:pStyle`) and writes the level as `w:outlineLvl`;
+  the named style used to be replaced by `HeadingN`. Paragraphs with only a
+  heading level are written as before.
+- Fix (root export): landscape pages (width greater than height) are marked
+  `w:orient="landscape"`, as `./exchange` does.
+- Fix (`./exchange` export): a footer whose paragraphs are all hidden in the
+  exported view (for example a pending inserted footer paragraph in
+  `'original'` mode, with page numbers off) still gets an empty paragraph, so
+  the footer part stays valid; the root API already did this.
+- `./exchange` reports `SOURCE_OOXML_PROPERTY_ORDER` with the root API's
+  message ("… and codec output is rebuilt in canonical order").
+- Fix (both entries, export): a table cell whose paragraphs are all hidden in
+  the exported view (for example a pending inserted paragraph in `'original'`
+  mode) gets an empty paragraph; it used to be written as an empty, invalid
+  `w:tc`.
+- `./exchange` import: the nesting limit error (`DOCUMENT_NESTING_LIMIT`) now
+  reads "Nested tables and content controls exceed eight levels.", since nested
+  content controls count toward it too. The root API has no such limit.
+
+#### Upgrade notes
+
+- Moving from the root entry to `./exchange` is not a rename: its model is
+  richer and stricter. Imports keep embedded fonts, defaults, typography, tabs,
+  borders, table presentation, nested cell blocks, columns, notes and PAGE
+  fields that the root model reports as losses; `validateDocument` also
+  requires matching links and both snapshots for run revisions and rejects
+  review of images and fields; `paragraphStyle`/`runStyle` throw when a
+  pending formatting revision has no previous properties. Re-validate stored
+  root documents with `./exchange`'s `validateDocument` before switching.
+- No data migration; root-API callers need no changes in 1.x. Downgrading to
+  1.2.0 brings back the fixed behaviour above.
+
 ## @hivemagnus/canvas-word-engine 2.0.0 - 2026-11-26
 
 Major release: iframe blocks from document data are sandboxed in an opaque

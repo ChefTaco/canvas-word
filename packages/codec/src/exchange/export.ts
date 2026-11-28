@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto'
 import { createZipBuffer, type ZipEntry } from './zipArchive.js'
-import { type WordDocument, type DocumentNote, type DocumentChange, type DocumentParagraph, type TextStyle, type DocumentView, type ParagraphStyle, type DocumentBlock, visibleParagraph, visibleRun, runStyle, paragraphsOf, paragraphStyle, cellBlocks, paragraphBoundaryVisible } from './model.js'
+import { type WordDocument, type DocumentNote, type DocumentChange, type DocumentParagraph, type TextStyle, type DocumentView, type ParagraphStyle, type DocumentBlock, visibleParagraph, visibleRun, projectedRunStyle, paragraphsOf, projectedParagraphStyle, cellBlocks, paragraphBoundaryVisible } from './model.js'
 import { bordersXml, shadingXml, marginsXml } from './appearance.js'
-import { validateStyles,type WordStyleDefinitions } from './styles.js'
-import { composeWordStories, type WordStories } from './stories.js'
+import { validateStylesWith,type WordStyleDefinitions } from './styles.js'
+import { composeWordStoriesWith, type WordStories } from './stories.js'
+import { EXCHANGE_PROFILE, type CodecProfile } from './profile.js'
 import { WordCodecError } from './errors.js'
 import { validateDocxPackage } from './packageValidation.js'
 import { embeddedFontParts, requireEmbeddedFonts, type WordEmbeddedFont } from './fonts.js'
@@ -21,6 +22,20 @@ const ns = `xmlns:w="${w}" xmlns:r="${r}" xmlns:wp="http://schemas.openxmlformat
 const twips = (px: number) => Math.round(px * 15)
 function previousRunStyle(change: DocumentChange): TextStyle { if (!change.beforeStyle) throw new WordCodecError('DOCUMENT_INVALID', 'Run formatting revisions require a previous property snapshot.', 422); return change.beforeStyle }
 function previousParagraphStyle(change: DocumentChange): ParagraphStyle { if (!change.beforeParagraphStyle) throw new WordCodecError('DOCUMENT_INVALID', 'Paragraph formatting revisions require a previous property snapshot.', 422); return change.beforeParagraphStyle }
+/** Run properties of the root 1.x model: Latin font slots only, as it has always written them. */
+function rootStyleXml(style: TextStyle): string {
+  return [
+    style.characterStyleId?`<w:rStyle w:val="${xml(style.characterStyleId)}"/>`:'',
+    style.font ? `<w:rFonts w:ascii="${xml(style.font)}" w:hAnsi="${xml(style.font)}"/>` : '',
+    style.bold === undefined ? '' : style.bold ? '<w:b/>' : '<w:b w:val="0"/>',
+    style.italic === undefined ? '' : style.italic ? '<w:i/>' : '<w:i w:val="0"/>',
+    style.strikeout === undefined ? '' : `<w:strike w:val="${style.strikeout ? '1' : '0'}"/>`,
+    style.color ? `<w:color w:val="${style.color.slice(1)}"/>` : '',
+    style.size ? `<w:sz w:val="${Math.round(style.size * 1.5)}"/>` : '',
+    style.underline === undefined ? '' : `<w:u w:val="${style.underline ? 'single' : 'none'}"/>`,
+    style.highlight ? `<w:shd w:fill="${style.highlight.slice(1)}"/>` : '',
+  ].join('')
+}
 function styleXml(style: TextStyle): string {
   // CT_RPr has a prescribed order; XML well-formedness alone cannot check it.
   return [
@@ -45,8 +60,24 @@ export const noteSeparators = (kind: 'footnote' | 'endnote') => `<w:${kind} w:ty
 export const noteSettings = (footnotes: boolean, endnotes: boolean) => (footnotes ? '<w:footnotePr><w:footnote w:id="-1"/><w:footnote w:id="0"/></w:footnotePr>' : '') + (endnotes ? '<w:endnotePr><w:endnote w:id="-1"/><w:endnote w:id="0"/></w:endnotePr>' : '')
 /** Headless OOXML generation. No DOM, download, browser cookies or remote fetches. */
 export async function exportDocx(raw: WordDocument, mode: ExportMode, assets: Map<number, DocxAsset> = new Map(), ownedStories?:WordStories, definitions:WordStyleDefinitions={}, approvedFonts:WordEmbeddedFont[]=[]): Promise<Buffer> {
-  validateStyles(definitions)
-  const {document,headerBlocks,footerBlocks} = composeWordStories(raw,ownedStories); const view: DocumentView = mode === 'retain-review' ? 'markup' : mode
+  return writeDocx(EXCHANGE_PROFILE, raw, mode, assets, ownedStories, definitions, approvedFonts)
+}
+/**
+ * @internal `exportDocx` for a profile. The root profile writes its established 1.x package:
+ * Latin font slots only, a paragraph outline level only beside a named style, named run
+ * properties copied onto body runs, a `basedOn` of Normal or the heading style for named
+ * paragraph styles, explicit cell widths and inline images without distances; it also
+ * accepts run formatting revisions without a snapshot.
+ */
+export async function writeDocx(profile: CodecProfile, raw: WordDocument, mode: ExportMode, assets: Map<number, DocxAsset> = new Map(), ownedStories?:WordStories, definitions:WordStyleDefinitions={}, approvedFonts:WordEmbeddedFont[]=[]): Promise<Buffer> {
+  const root = profile.root; const strict = !root
+  const runProperties = root ? rootStyleXml : styleXml
+  const runStyle = (run: import('./model.js').DocumentRun, changes: DocumentChange[], view: DocumentView) => projectedRunStyle(run, changes, view, strict)
+  const paragraphStyle = (block: DocumentParagraph, changes: DocumentChange[], view: DocumentView) => projectedParagraphStyle(block, changes, view, strict)
+  const previousRunProperties = (change: DocumentChange) => root ? change.beforeStyle ?? {} : previousRunStyle(change)
+  const parentOf = (definition: WordStyleDefinitions[string]) => root ? undefined : definition.basedOn
+  validateStylesWith(definitions, profile)
+  const {document,headerBlocks,footerBlocks} = composeWordStoriesWith(raw,ownedStories,profile); const view: DocumentView = mode === 'retain-review' ? 'markup' : mode
   const files: ZipEntry[] = []; const relationships: string[] = []
   const stories = { main: relationships, header: [] as string[], footer: [] as string[] }
   let story: keyof typeof stories = 'main'
@@ -105,12 +136,13 @@ export async function exportDocx(raw: WordDocument, mode: ExportMode, assets: Ma
       style.lineSpacing!==undefined||style.before!==undefined||style.after!==undefined?`<w:spacing${style.lineSpacing===undefined?'':` w:line="${Math.round(style.lineSpacing*(style.lineRule==='exact'||style.lineRule==='atLeast'?15:240))}" w:lineRule="${style.lineRule??'auto'}"`}${style.before===undefined?'':` w:before="${twips(style.before)}"`}${style.after===undefined?'':` w:after="${twips(style.after)}"`}/>`:'',
       style.indent!==undefined||style.rightIndent!==undefined||style.firstLineIndent!==undefined?`<w:ind${style.indent===undefined?'':` w:left="${twips(style.indent)}"`}${style.rightIndent===undefined?'':` w:right="${twips(style.rightIndent)}"`}${style.firstLineIndent===undefined?'':` ${style.firstLineIndent<0?'w:hanging':'w:firstLine'}="${twips(Math.abs(style.firstLineIndent))}"`}/>`:'',
       style.alignment ? `<w:jc w:val="${style.alignment === 'justify' ? 'both' : style.alignment}"/>` : '',
-      style.heading ? `<w:outlineLvl w:val="${style.heading - 1}"/>` : '',
+      // The root profile relies on the heading style's outline level unless a named style replaces it.
+      style.heading && (!root || style.name) ? `<w:outlineLvl w:val="${style.heading - 1}"/>` : '',
     ].join('')
   const noteXml = (note: DocumentNote, id: number): string => `<w:${note.kind} w:id="${id}">${note.paragraphs.map((block, index) => {
     if (block.style.name && !/^Normal$|^Heading[1-6]$/.test(block.style.name) && !definitions[block.style.name]) throw new WordCodecError('EXPORT_STYLE_UNAVAILABLE', `Named style ${block.style.name} has no definition in this document.`, 409)
     const mark = index === 0 ? `<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:${note.kind}Ref/></w:r><w:r><w:t xml:space="preserve"> </w:t></w:r>` : ''
-    return `<w:p><w:pPr>${paragraphProperties(block.style, block.id)}</w:pPr>${mark}${block.runs.map((run) => `<w:r><w:rPr>${styleXml(run.style)}</w:rPr>${plainText(run.text)}</w:r>`).join('')}</w:p>`
+    return `<w:p><w:pPr>${paragraphProperties(block.style, block.id)}</w:pPr>${mark}${block.runs.map((run) => `<w:r><w:rPr>${runProperties(run.style)}</w:rPr>${plainText(run.text)}</w:r>`).join('')}</w:p>`
   }).join('')}</w:${note.kind}>`
   const imageRun = (block: { id: string; assetId: number; sha256: string; alt: string; width: number; height: number }): string => {
       const asset = assets.get(block.assetId)
@@ -121,10 +153,10 @@ export async function exportDocx(raw: WordDocument, mode: ExportMode, assets: Ma
       if (!media.has(filename)) { files.push({ name: `word/media/${filename}`, content: asset.bytes }); media.add(filename) }
       const graphicId = ++drawingId
       const id = relation('image', `media/${filename}`); const cx = Math.round(block.width * 9525); const cy = Math.round(block.height * 9525)
-      return `<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${cx}" cy="${cy}"/><wp:effectExtent t="0" r="0" b="0" l="0"/><wp:docPr id="${graphicId}" name="${xml(block.id)}" descr="${xml(block.alt)}"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="${graphicId}" name="${xml(filename)}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="${id}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`
+      return `<w:r><w:drawing>${root ? '<wp:inline>' : '<wp:inline distT="0" distB="0" distL="0" distR="0">'}<wp:extent cx="${cx}" cy="${cy}"/>${root ? '' : '<wp:effectExtent t="0" r="0" b="0" l="0"/>'}<wp:docPr id="${graphicId}" name="${xml(block.id)}" descr="${xml(block.alt)}"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="${graphicId}" name="${xml(filename)}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="${id}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`
   }
-  const characterStyle=(id:string|undefined,seen=new Set<string>()):TextStyle=>{if(!id)return {};if(seen.has(id)||seen.size>=32)throw new WordCodecError('EXPORT_STYLE_INVALID','Character style inheritance is cyclic or too deep.',409);const definition=definitions[id];if(!definition||definition.kind!=='character')throw new WordCodecError('EXPORT_STYLE_UNAVAILABLE','Character style has no owned definition.',409);return {...characterStyle(definition.basedOn??definition.run.characterStyleId,new Set([...seen,id])),...definition.run}}
-  const inheritedStyleRun=(id:string|undefined,seen=new Set<string>()):TextStyle=>{if(!id)return {};if(seen.has(id)||seen.size>=32)throw new WordCodecError('EXPORT_STYLE_INVALID','Style inheritance is cyclic or too deep.',409);const definition=definitions[id];if(!definition)return {};return {...inheritedStyleRun(definition.basedOn,new Set([...seen,id])),...characterStyle(definition.run.characterStyleId),...definition.run}}
+  const characterStyle=(id:string|undefined,seen=new Set<string>()):TextStyle=>{if(!id)return {};if(seen.has(id)||seen.size>=32)throw new WordCodecError('EXPORT_STYLE_INVALID','Character style inheritance is cyclic or too deep.',409);const definition=definitions[id];if(!definition||definition.kind!=='character')throw new WordCodecError('EXPORT_STYLE_UNAVAILABLE','Character style has no owned definition.',409);return {...characterStyle(parentOf(definition)??definition.run.characterStyleId,new Set([...seen,id])),...definition.run}}
+  const inheritedStyleRun=(id:string|undefined,seen=new Set<string>()):TextStyle=>{if(!id)return {};if(seen.has(id)||seen.size>=32)throw new WordCodecError('EXPORT_STYLE_INVALID','Style inheritance is cyclic or too deep.',409);const definition=definitions[id];if(!definition)return {};return {...inheritedStyleRun(parentOf(definition),new Set([...seen,id])),...characterStyle(definition.run.characterStyleId),...definition.run}}
   const effectiveRunStyle=(run:import('./model.js').DocumentRun,block:DocumentParagraph,selectedView:DocumentView=view):TextStyle=>{const direct=runStyle(run,document.changes,selectedView);const name=paragraphStyle(block,document.changes,selectedView).name;const base={...document.defaults?.run,...inheritedStyleRun(name)};const layout=story==='header'?ownedStories?.header?.layout:story==='footer'?ownedStories?.footer?.layout:undefined;return {...(layout?{font:layout.font,size:layout.fontSize}:{}),...characterStyle(base?.characterStyleId),...base,...characterStyle(direct.characterStyleId),...direct}}
   const paragraph = (block: DocumentParagraph): string => {
     if (!visibleParagraph(block, document.changes, view)) return ''
@@ -142,8 +174,8 @@ export async function exportDocx(raw: WordDocument, mode: ExportMode, assets: Ma
     const emptyRun=visibleRuns.find((run)=>!run.inlineImage)
     const emptyFormat=emptyRun?document.changes.find((change)=>change.kind==='format'&&change.status==='pending'&&change.targetRunIds.includes(emptyRun.id)):undefined
     const beforeLineStyle=emptyRun?{font:document.layout.font,size:document.layout.fontSize,...effectiveRunStyle(emptyRun,block,'original')}:undefined
-    const markFormatting=mode==='retain-review'&&emptyFormat&&beforeLineStyle?`<w:rPrChange w:id="${revisionId++}" w:author="${xml(emptyFormat.importedAuthor??emptyFormat.authorName)}" w:date="${emptyFormat.createdAt}"><w:rPr>${styleXml(beforeLineStyle)}</w:rPr></w:rPrChange>`:''
-    const markStyle=lineStyle?styleXml(lineStyle)+markFormatting:''
+    const markFormatting=mode==='retain-review'&&emptyFormat&&beforeLineStyle?`<w:rPrChange w:id="${revisionId++}" w:author="${xml(emptyFormat.importedAuthor??emptyFormat.authorName)}" w:date="${emptyFormat.createdAt}"><w:rPr>${runProperties(beforeLineStyle)}</w:rPr></w:rPrChange>`:''
+    const markStyle=lineStyle?runProperties(lineStyle)+markFormatting:''
     const markRevision=(paragraphRevision+boundaryRevision).replace(/<\/?w:rPr>/g,'')
     const mark=markStyle||markRevision?`<w:rPr>${markStyle}${markRevision}</w:rPr>`:''
     const properties=paragraphProperties(style,block.id)+mark+formatRevision
@@ -167,8 +199,8 @@ export async function exportDocx(raw: WordDocument, mode: ExportMode, assets: Ma
         if (index === offsets.length - 1) continue
         const text = run.text.slice(offset, offsets[index + 1])
         const textXml = text.split(/(\n|\t)/).map((part) => part === '\n' ? '<w:br/>' : part === '\t' ? '<w:tab/>' : `<w:${tag} xml:space="preserve">${xml(part)}</w:${tag}>`).join('')
-        const formatChange = native && formatting ? `<w:rPrChange w:id="${revisionId++}" w:author="${xml(formatting.importedAuthor ?? formatting.authorName)}" w:date="${formatting.createdAt}"><w:rPr>${styleXml(story==='main'?(previousRunStyle(formatting)):effectiveRunStyle(run,block,'original'))}</w:rPr></w:rPrChange>` : ''
-        content += `<w:r><w:rPr>${styleXml(story==='main'?runStyle(run,document.changes,view):effectiveRunStyle(run,block))}${formatChange}</w:rPr>${textXml}</w:r>`
+        const formatChange = native && formatting ? `<w:rPrChange w:id="${revisionId++}" w:author="${xml(formatting.importedAuthor ?? formatting.authorName)}" w:date="${formatting.createdAt}"><w:rPr>${runProperties(story==='main'?(previousRunProperties(formatting)):effectiveRunStyle(run,block,'original'))}</w:rPr></w:rPrChange>` : ''
+        content += `<w:r><w:rPr>${runProperties(story==='main'&&!root?runStyle(run,document.changes,view):effectiveRunStyle(run,block))}${formatChange}</w:rPr>${textXml}</w:r>`
       }
       if (run.field === 'pageNumber') content += `<w:r><w:rPr>${styleXml(story==='main'?runStyle(run,document.changes,view):effectiveRunStyle(run,block))}</w:rPr><w:fldChar w:fldCharType="begin"/><w:instrText xml:space="preserve">PAGE</w:instrText><w:fldChar w:fldCharType="separate"/><w:fldChar w:fldCharType="end"/></w:r>`
       if (run.note) {
@@ -177,7 +209,7 @@ export async function exportDocx(raw: WordDocument, mode: ExportMode, assets: Ma
         list.push(noteXml(run.note, id))
         content += `<w:r><w:rPr>${styleXml({ verticalAlignment: 'superscript', ...runStyle(run, document.changes, view) })}</w:rPr><w:${run.note.kind}Reference w:id="${id}"/></w:r>`
       }
-      if (!run.text && !run.inlineImage && !run.field && !run.note) {const formatChange=native&&formatting?`<w:rPrChange w:id="${revisionId++}" w:author="${xml(formatting.importedAuthor??formatting.authorName)}" w:date="${formatting.createdAt}"><w:rPr>${styleXml(story==='main'?(previousRunStyle(formatting)):effectiveRunStyle(run,block,'original'))}</w:rPr></w:rPrChange>`:'';content+=`<w:r><w:rPr>${styleXml(story==='main'?runStyle(run,document.changes,view):effectiveRunStyle(run,block))}${formatChange}</w:rPr><w:${tag} xml:space="preserve"></w:${tag}></w:r>`}
+      if (!run.text && !run.inlineImage && !run.field && !run.note) {const formatChange=native&&formatting?`<w:rPrChange w:id="${revisionId++}" w:author="${xml(formatting.importedAuthor??formatting.authorName)}" w:date="${formatting.createdAt}"><w:rPr>${runProperties(story==='main'?(previousRunProperties(formatting)):effectiveRunStyle(run,block,'original'))}</w:rPr></w:rPrChange>`:'';content+=`<w:r><w:rPr>${runProperties(story==='main'&&!root?runStyle(run,document.changes,view):effectiveRunStyle(run,block))}${formatChange}</w:rPr><w:${tag} xml:space="preserve"></w:${tag}></w:r>`}
       if (run.inlineImage) content += imageRun({ id: run.id, ...run.inlineImage })
       const hyperlink = effectiveRunStyle(run,block).hyperlink
       if (hyperlink) { const id = relation('hyperlink', hyperlink, true); content = `<w:hyperlink r:id="${id}">${content}</w:hyperlink>` }
@@ -201,9 +233,10 @@ export async function exportDocx(raw: WordDocument, mode: ExportMode, assets: Ma
         return `<w:tr>${properties?`<w:trPr>${properties}</w:trPr>`:''}${row.cells.map((cell,index) => {
           const appearance = cell.presentation ?? {}; const gridWidth = block.widths[index]; if (gridWidth===undefined) throw new WordCodecError('EXPORT_TABLE_GRID','Cell has no table-grid width.',422)
           const width = appearance.width
-          const properties = (width?`<w:tcW w:w="${Math.round(width.value*(width.type==='percent'?50:width.type==='absolute'?15:1))}" w:type="${width.type==='percent'?'pct':width.type==='absolute'?'dxa':'auto'}"/>`: '') + (appearance.borders?bordersXml(appearance.borders,'tcBorders'):'') + (appearance.shading?shadingXml(appearance.shading):'') + (appearance.margins?marginsXml(appearance.margins,'tcMar'):'') + (appearance.verticalAlignment?`<w:vAlign w:val="${appearance.verticalAlignment}"/>`:'')
-          const blocks = cellBlocks(cell); const content = renderBlocks(blocks).join(''); const last = blocks.at(-1)
-          return `<w:tc><w:tcPr>${properties}</w:tcPr>${content}${last?.type==='paragraph'?'':'<w:p/>'}</w:tc>`
+          const properties = root ? `<w:tcW w:w="${twips(gridWidth)}" w:type="dxa"/>` : (width?`<w:tcW w:w="${Math.round(width.value*(width.type==='percent'?50:width.type==='absolute'?15:1))}" w:type="${width.type==='percent'?'pct':width.type==='absolute'?'dxa':'auto'}"/>`: '') + (appearance.borders?bordersXml(appearance.borders,'tcBorders'):'') + (appearance.shading?shadingXml(appearance.shading):'') + (appearance.margins?marginsXml(appearance.margins,'tcMar'):'') + (appearance.verticalAlignment?`<w:vAlign w:val="${appearance.verticalAlignment}"/>`:'')
+          // A cell must end with a paragraph, also when its last paragraphs are hidden in this view.
+          const blocks = cellBlocks(cell); const rendered = renderBlocks(blocks).filter(Boolean); const content = rendered.join(''); const last = blocks.at(-1)
+          return `<w:tc><w:tcPr>${properties}</w:tcPr>${content}${last?.type==='paragraph'&&/^<w:p[ />]/.test(rendered.at(-1) ?? '')?'':'<w:p/>'}</w:tc>`
         }).join('')}</w:tr>`
       }).join('')}</w:tbl>`)
     }
@@ -217,7 +250,9 @@ export async function exportDocx(raw: WordDocument, mode: ExportMode, assets: Ma
   story = 'header'
   files.push({ name: 'word/header1.xml', content: `${declaration}<w:hdr ${ns}>${renderBlocks(headerBlocks).join('') || '<w:p/>'}</w:hdr>` })
   story = 'footer'
-  files.push({ name: 'word/footer1.xml', content: `${declaration}<w:ftr ${ns}>${renderBlocks(footerBlocks).join('')}${document.layout.pageNumbers && !paragraphsOf({ ...document, blocks: footerBlocks }).some(paragraph => paragraph.runs.some(run => run.field === 'pageNumber')) ? '<w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>PAGE</w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>' : footerBlocks.length ? '' : '<w:p/>'}</w:ftr>` })
+  // A footer part needs a block even when every footer paragraph is hidden in this view.
+  const footerXml = renderBlocks(footerBlocks).join('')
+  files.push({ name: 'word/footer1.xml', content: `${declaration}<w:ftr ${ns}>${footerXml}${document.layout.pageNumbers && !paragraphsOf({ ...document, blocks: footerBlocks }).some(paragraph => paragraph.runs.some(run => run.field === 'pageNumber')) ? '<w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>PAGE</w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>' : footerXml ? '' : '<w:p/>'}</w:ftr>` })
   story = 'main'
   for (const name of ['header', 'footer'] as const) if (stories[name].length) files.push({ name: `word/_rels/${name}1.xml.rels`, content: `${declaration}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${stories[name].join('')}</Relationships>` })
   if (listKinds.length) files.push({ name: 'word/numbering.xml', content: `${declaration}<w:numbering xmlns:w="${w}">${['bullet', 'number'].map((kind, index) => `<w:abstractNum w:abstractNumId="${index}"><w:multiLevelType w:val="singleLevel"/><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="${kind === 'bullet' ? 'bullet' : 'decimal'}"/><w:lvlText w:val="${kind === 'bullet' ? '•' : '%1.'}"/><w:lvlJc w:val="left"/><w:pPr><w:tabs><w:tab w:val="num" w:pos="720"/></w:tabs><w:ind w:left="720" w:hanging="360"/></w:pPr></w:lvl></w:abstractNum>`).join('')}${listKinds.map((kind, index) => `<w:num w:numId="${index + 1}"><w:abstractNumId w:val="${kind === 'bullet' ? 0 : 1}"/></w:num>`).join('')}</w:numbering>` })
@@ -235,8 +270,8 @@ export async function exportDocx(raw: WordDocument, mode: ExportMode, assets: Ma
   files.push({ name: '[Content_Types].xml', content: `${declaration}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Default Extension="jpg" ContentType="image/jpeg"/>${overrides}${fonts.overrides}<Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/><Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/></Types>` })
   files.push({ name: '_rels/.rels', content: `${declaration}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${r}/officeDocument" Target="word/document.xml"/></Relationships>` })
   files.push({ name: 'word/document.xml', content: `${declaration}<w:document ${ns}><w:body>${body.join('')}</w:body></w:document>` })
-  const namedStyleXml=Object.entries(definitions).sort(([a],[b])=>a.localeCompare(b)).map(([id,definition])=>`<w:style w:type="${definition.kind??'paragraph'}" w:styleId="${xml(id)}"><w:name w:val="${xml(definition.label??id)}"/>${definition.basedOn?`<w:basedOn w:val="${xml(definition.basedOn)}"/>`:definition.kind==='character'&&definition.run.characterStyleId?`<w:basedOn w:val="${xml(definition.run.characterStyleId)}"/>`:''}${definition.kind==='character'?'':`<w:pPr>${paragraphProperties({...definition.paragraph,name:undefined,heading:undefined},'style:'+id)}${definition.paragraph.heading?`<w:outlineLvl w:val="${definition.paragraph.heading-1}"/>`:''}</w:pPr>`}<w:rPr>${styleXml(definition.kind==='character'?{...definition.run,characterStyleId:undefined}:definition.run)}</w:rPr></w:style>`).join('')
-  files.push({ name: 'word/styles.xml', content: `${declaration}<w:styles xmlns:w="${w}">${document.defaults?`<w:docDefaults><w:rPrDefault><w:rPr>${styleXml(document.defaults.run)}</w:rPr></w:rPrDefault><w:pPrDefault><w:pPr>${paragraphProperties(document.defaults.paragraph,'defaults')}</w:pPr></w:pPrDefault></w:docDefaults>`:''}<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:rPr><w:rFonts w:ascii="${xml(document.layout.font)}" w:hAnsi="${xml(document.layout.font)}" w:eastAsia="${xml(document.layout.font)}" w:cs="${xml(document.layout.font)}"/><w:sz w:val="${Math.round(document.layout.fontSize * 1.5)}"/></w:rPr></w:style>${[1, 2, 3, 4, 5, 6].map((level) => `<w:style w:type="paragraph" w:styleId="Heading${level}"><w:name w:val="Heading ${level}"/><w:basedOn w:val="Normal"/><w:pPr><w:outlineLvl w:val="${level - 1}"/></w:pPr></w:style>`).join('')}${namedStyleXml}</w:styles>` })
+  const namedStyleXml=root?Object.entries(definitions).sort(([a],[b])=>a.localeCompare(b)).map(([id,definition])=>`<w:style w:type="${definition.kind??'paragraph'}" w:styleId="${xml(id)}"><w:name w:val="${xml(definition.label??id)}"/>${definition.kind==='character'?(definition.run.characterStyleId?`<w:basedOn w:val="${xml(definition.run.characterStyleId)}"/>`:''):`<w:basedOn w:val="${definition.paragraph.heading?'Heading'+definition.paragraph.heading:'Normal'}"/><w:pPr>${paragraphProperties({...definition.paragraph,name:undefined,heading:undefined},'style:'+id)}</w:pPr>`}<w:rPr>${rootStyleXml(definition.kind==='character'?{...definition.run,characterStyleId:undefined}:definition.run)}</w:rPr></w:style>`).join(''):Object.entries(definitions).sort(([a],[b])=>a.localeCompare(b)).map(([id,definition])=>`<w:style w:type="${definition.kind??'paragraph'}" w:styleId="${xml(id)}"><w:name w:val="${xml(definition.label??id)}"/>${definition.basedOn?`<w:basedOn w:val="${xml(definition.basedOn)}"/>`:definition.kind==='character'&&definition.run.characterStyleId?`<w:basedOn w:val="${xml(definition.run.characterStyleId)}"/>`:''}${definition.kind==='character'?'':`<w:pPr>${paragraphProperties({...definition.paragraph,name:undefined,heading:undefined},'style:'+id)}${definition.paragraph.heading?`<w:outlineLvl w:val="${definition.paragraph.heading-1}"/>`:''}</w:pPr>`}<w:rPr>${styleXml(definition.kind==='character'?{...definition.run,characterStyleId:undefined}:definition.run)}</w:rPr></w:style>`).join('')
+  files.push({ name: 'word/styles.xml', content: `${declaration}<w:styles xmlns:w="${w}">${document.defaults?`<w:docDefaults><w:rPrDefault><w:rPr>${styleXml(document.defaults.run)}</w:rPr></w:rPrDefault><w:pPrDefault><w:pPr>${paragraphProperties(document.defaults.paragraph,'defaults')}</w:pPr></w:pPrDefault></w:docDefaults>`:''}<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:rPr><w:rFonts w:ascii="${xml(document.layout.font)}" w:hAnsi="${xml(document.layout.font)}"${root ? '' : ` w:eastAsia="${xml(document.layout.font)}" w:cs="${xml(document.layout.font)}"`}/><w:sz w:val="${Math.round(document.layout.fontSize * 1.5)}"/></w:rPr></w:style>${[1, 2, 3, 4, 5, 6].map((level) => `<w:style w:type="paragraph" w:styleId="Heading${level}"><w:name w:val="Heading ${level}"/><w:basedOn w:val="Normal"/><w:pPr><w:outlineLvl w:val="${level - 1}"/></w:pPr></w:style>`).join('')}${namedStyleXml}</w:styles>` })
   files.push({ name: 'word/settings.xml', content: `${declaration}<w:settings xmlns:w="${w}">${mode === 'retain-review' ? '<w:trackRevisions/>' : ''}${noteSettings(notes.footnote.length > 0, notes.endnote.length > 0)}${document.compatibilityMode === undefined ? '' : `<w:compat><w:compatSetting w:val="${document.compatibilityMode}" w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word"/></w:compat>`}</w:settings>` })
   files.push({ name: 'word/_rels/document.xml.rels', content: `${declaration}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${relationships.join('')}</Relationships>` })
   const bytes = await createZipBuffer(files); await validateDocxPackage(bytes,true); return bytes
