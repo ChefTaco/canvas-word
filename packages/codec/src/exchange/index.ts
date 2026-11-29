@@ -16,7 +16,7 @@ export { importDocx, UNSUPPORTED_WORD_FEATURES } from './import.js'
 export type { DocxIncomingAsset, DocxSection, DocxImportOptions, DocxConversion } from './import.js'
 export * from './packageValidation.js'
 export * from './zipArchive.js'
-export const CODEC_VERSION='1.2.0'
+export const CODEC_VERSION='1.3.0'
 export { exportDocxSections } from './sections.js'
 export type { WordPackageInput } from './sections.js'
 
