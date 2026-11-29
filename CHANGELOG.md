@@ -5,7 +5,12 @@ independently (tags `engine-vX.Y.Z` and `codec-vX.Y.Z`).
 
 ## Unreleased
 
-### @hivemagnus/canvas-word-codec
+## @hivemagnus/canvas-word-codec 1.3.0 - 2026-11-29
+
+Minor release: the root entry runs as a projection of `./exchange`, its
+1.x model API is deprecated for removal in 2.0 (nothing is removed), and a
+few export and import differences between the two entries are fixed. The
+engine is unchanged (still 2.0.0).
 
 - The root API is now a projection of the `./exchange` implementation instead
   of a second copy of it: model helpers, validation, styles, stories, import,
@@ -55,7 +60,7 @@ independently (tags `engine-vX.Y.Z` and `codec-vX.Y.Z`).
   reads "Nested tables and content controls exceed eight levels.", since nested
   content controls count toward it too. The root API has no such limit.
 
-#### Upgrade notes
+### Upgrade notes
 
 - Moving from the root entry to `./exchange` is not a rename: its model is
   richer and stricter. Imports keep embedded fonts, defaults, typography, tabs,
@@ -68,7 +73,7 @@ independently (tags `engine-vX.Y.Z` and `codec-vX.Y.Z`).
 - No data migration; root-API callers need no changes in 1.x. Downgrading to
   1.2.0 brings back the fixed behaviour above.
 
-### Fixed
+### Repository
 
 - The pre-push hook also skips commits the push target already has when the remote branch
   exists, so a branch rebased onto, or merged with, a main that holds an already-published
