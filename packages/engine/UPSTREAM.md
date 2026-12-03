@@ -11,7 +11,7 @@ license and copyright are retained in [LICENSE](LICENSE).
 | Upstream source pin | commit `948e6ac583f63efc48403e2a63a32456ee9c274c`, plus the six exact contribution heads listed below |
 | Closest published upstream | `@hufe921/canvas-editor` 1.0.5, base commit `f8435acb98badcc831174055e9001d42fe51bb0f` |
 | Original fork base | 1.0.4, commit `9af964c2f920da1fcc7d541fae4ab781fcd3bf02` |
-| Current source candidate | 2.0.0 |
+| Current source candidate | 2.1.0 |
 
 The scheduled `Upstream watch` workflow (`scripts/check-upstream.mjs`) compares
 these pins with upstream every week and keeps an issue open while upstream has
@@ -315,7 +315,7 @@ editor and in `createDomFromElementList`
 (`src/__tests__/iframe-allow.test.ts`, `test/browser/iframe-sandbox.test.ts`).
 Upstream status: not submitted.
 
-### 25. HTML import keeps nothing live that it did not check (unreleased)
+### 26. HTML import keeps nothing live that it did not check (2.1.0)
 
 The conversion measures sanitized nodes in the live document, so three gaps
 that chained into script execution are closed. A `form` replaces its own
@@ -329,7 +329,7 @@ as `=a`) instead of throwing
 (`src/__tests__/clipboard-html-live-attach.test.ts`,
 `test/browser/clipboard-live-attach.test.ts`). Upstream status: not submitted.
 
-### 26. Exported links carry only targets the editor would open (unreleased)
+### 27. Exported links carry only targets the editor would open (2.1.0)
 
 `createDomFromElementList` (`getHTML` and the clipboard copy) wrote a
 hyperlink's stored `url` into `href` unchecked, so a document could export a
@@ -340,7 +340,7 @@ stored, any other target is left out and the link text stays
 (`src/__tests__/hyperlink-export.test.ts`,
 `test/browser/untrusted-content.test.ts`). Upstream status: not submitted.
 
-### 27. Host-controlled iframe sandbox tokens and an embed switch (unreleased)
+### 28. Host-controlled iframe sandbox tokens and an embed switch (2.1.0)
 
 A document's `iframeBlock.sandbox` list was used as given apart from the
 `allow-scripts` + `allow-same-origin` pair, so a document could give its frame
@@ -358,7 +358,7 @@ fetches nothing from their sources; the blocks keep their place and data
 (`src/__tests__/iframe-sandbox.test.ts`, `test/browser/iframe-sandbox.test.ts`).
 Upstream status: not submitted.
 
-### 28. Bounded HTML import of nested tables, lists and headings (unreleased)
+### 29. Bounded HTML import of nested tables, lists and headings (2.1.0)
 
 The table conversion read every `tr`, `th` and `td` below a table, including
 those of nested tables, and converted each cell again in its own measuring
@@ -373,7 +373,7 @@ its text, one line per block, without being measured
 (`src/__tests__/clipboard-html-nesting.test.ts`,
 `test/browser/untrusted-content.test.ts`). Upstream status: not submitted.
 
-### 29. The stored copy fragment is read as untrusted data (unreleased)
+### 30. The stored copy fragment is read as untrusted data (2.1.0)
 
 A copy also stores its elements under the `EDITOR_CLIPBOARD` key in
 `localStorage`, so a paste in another tab of the same origin keeps their
@@ -390,7 +390,7 @@ and a copy that cannot be stored clears the older fragment
 (`src/__tests__/clipboard-fragment.test.ts`,
 `test/browser/untrusted-content.test.ts`). Upstream status: not submitted.
 
-### 30. Saving an image follows only file sources (unreleased)
+### 31. Saving an image follows only file sources (2.1.0)
 
 `executeSaveAsImageElement` and the previewer's download button click an
 anchor whose `href` is the image element's stored value. A browser runs a
