@@ -1,4 +1,5 @@
 import { imageSourceAllowed } from './imageSource'
+import { safeHyperlink } from './hyperlink'
 import { applyIframeAllow, resolveIframeSandbox } from './iframeSandbox'
 import {
   cloneProperty,
@@ -1474,7 +1475,9 @@ export function createDomFromElementList(
       } else if (element.type === ElementType.HYPERLINK) {
         const a = document.createElement('a')
         a.innerText = element.valueList!.map(v => v.value).join('')
-        if (element.url) {
+        // Only targets the editor itself would open are exported; the stored
+        // text is kept as written.
+        if (element.url && safeHyperlink(element.url)) {
           a.href = element.url
         }
         clipboardDom.append(a)

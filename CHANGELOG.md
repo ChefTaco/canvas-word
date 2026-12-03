@@ -12,6 +12,13 @@ independently (tags `engine-vX.Y.Z` and `codec-vX.Y.Z`).
   to the document. Forms are now converted to plain blocks before sanitizing,
   the measured nodes are always detached, and unsettable attribute names are
   dropped. A `.docx` import was never affected.
+- Engine, security: `getHTML()` and the clipboard copy no longer export link
+  targets the editor itself refuses to open. A hyperlink whose `url` is not
+  HTTP(S), `mailto:` or relative (for example `javascript:` or an HTML
+  `data:` URL) is exported as its text in an `<a>` without `href`; safe
+  targets are written exactly as stored. Upgrade note: links with other
+  schemes, such as `tel:` or `ftp:`, also lose their `href` in exported HTML.
+  The document data is not changed.
 
 ## @hivemagnus/canvas-word-codec 1.3.0 - 2026-11-29
 

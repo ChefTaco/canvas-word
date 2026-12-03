@@ -329,6 +329,17 @@ as `=a`) instead of throwing
 (`src/__tests__/clipboard-html-live-attach.test.ts`,
 `test/browser/clipboard-live-attach.test.ts`). Upstream status: not submitted.
 
+### 26. Exported links carry only targets the editor would open (unreleased)
+
+`createDomFromElementList` (`getHTML` and the clipboard copy) wrote a
+hyperlink's stored `url` into `href` unchecked, so a document could export a
+`javascript:` or HTML `data:` link that runs wherever the markup is rendered.
+The target now passes the same `safeHyperlink` check as the editor's own link
+actions: HTTP(S), `mailto:` and relative targets are written exactly as
+stored, any other target is left out and the link text stays
+(`src/__tests__/hyperlink-export.test.ts`,
+`test/browser/untrusted-content.test.ts`). Upstream status: not submitted.
+
 ### Packaging changes in this repository (1.0.0)
 
 - Published as an ES module bundle (`dist/canvas-word-engine.js`, CSS and
