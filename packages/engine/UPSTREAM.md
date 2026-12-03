@@ -358,6 +358,21 @@ fetches nothing from their sources; the blocks keep their place and data
 (`src/__tests__/iframe-sandbox.test.ts`, `test/browser/iframe-sandbox.test.ts`).
 Upstream status: not submitted.
 
+### 28. Bounded HTML import of nested tables, lists and headings (unreleased)
+
+The table conversion read every `tr`, `th` and `td` below a table, including
+those of nested tables, and converted each cell again in its own measuring
+pass, so the work grew exponentially with nesting depth: a few dozen nested
+tables in pasted or `setHTML` markup froze the tab. A table now reads only its
+own rows (`rows`), cells (`cells`) and columns, and a nested table is
+converted once, with the cell that holds it (it used to appear twice, as
+extra rows of the outer table and inside the cell). Two limits bound the rest:
+tables, lists and headings nested more than 32 deep keep their text and lose
+their structure, and markup with more than 200,000 elements is imported as
+its text, one line per block, without being measured
+(`src/__tests__/clipboard-html-nesting.test.ts`,
+`test/browser/untrusted-content.test.ts`). Upstream status: not submitted.
+
 ### Packaging changes in this repository (1.0.0)
 
 - Published as an ES module bundle (`dist/canvas-word-engine.js`, CSS and

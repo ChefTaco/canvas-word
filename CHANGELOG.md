@@ -39,6 +39,14 @@ independently (tags `engine-vX.Y.Z` and `codec-vX.Y.Z`).
   video element in the editor, in print output or in `getHTML`/clipboard
   output, and nothing is fetched from their sources. The blocks keep their
   place and their data.
+- Engine, security: pasted or `setHTML` markup with a few dozen nested tables
+  no longer freezes the tab. A table is converted from its own rows and cells
+  only, so the work grows with the size of the markup instead of
+  exponentially with its nesting. Upgrade note: a nested table is now
+  imported once, inside its cell; before, its rows were also added to the
+  outer table. Tables, lists and headings nested more than 32 deep keep their
+  text and lose their structure, and markup with more than 200,000 elements
+  is imported as plain text.
 
 ## @hivemagnus/canvas-word-codec 1.3.0 - 2026-11-29
 
