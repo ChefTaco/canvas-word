@@ -390,6 +390,17 @@ and a copy that cannot be stored clears the older fragment
 (`src/__tests__/clipboard-fragment.test.ts`,
 `test/browser/untrusted-content.test.ts`). Upstream status: not submitted.
 
+### 30. Saving an image follows only file sources (unreleased)
+
+`executeSaveAsImageElement` and the previewer's download button click an
+anchor whose `href` is the image element's stored value. A browser runs a
+`javascript:` URL in the page when such an anchor is clicked, with or without
+the `download` attribute, so an image whose source was a script URL ran it
+when the user saved the image. `downloadFile` now follows only HTTP(S), blob
+and `data:image/` sources and relative sources that resolve to them; anything
+else does nothing (`src/__tests__/image-download.test.ts`,
+`test/browser/untrusted-content.test.ts`). Upstream status: not submitted.
+
 ### Packaging changes in this repository (1.0.0)
 
 - Published as an ES module bundle (`dist/canvas-word-engine.js`, CSS and

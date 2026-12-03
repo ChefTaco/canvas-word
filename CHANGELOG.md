@@ -54,6 +54,11 @@ independently (tags `engine-vX.Y.Z` and `codec-vX.Y.Z`).
   a malformed value made every paste fail and other values were inserted as
   they were. Copy and paste also keep working when storage is unavailable or
   full. Pasting between tabs is unchanged.
+- Engine, security: saving an image (`executeSaveAsImageElement` and the
+  download button of the image previewer) no longer runs a script URL. An
+  image element whose `value` was a `javascript:` URL ran it in the host page
+  when the user saved the image. Only HTTP(S), blob and `data:image/` sources
+  are saved now; for any other source the command does nothing.
 
 ## @hivemagnus/canvas-word-codec 1.3.0 - 2026-11-29
 

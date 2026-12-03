@@ -19,12 +19,10 @@ let browser: Browser;
 let tab: Page;
 const errors: string[] = [];
 
-beforeAll(async () => {
-  if (!existsSync(new URL(bundle, dist))) throw new Error('Build the engine first (npm run build).');
-  browser = await chromium.launch();
-  tab = await browser.newPage();
-  tab.on('pageerror', (error) => errors.push(error.message));
-  await tab.route('**/*', async (route) => {
+async function openTab(collectErrors: boolean): Promise<Page> {
+  const opened = await browser.newPage();
+  if (collectErrors) opened.on('pageerror', (error) => errors.push(error.message));
+  await opened.route('**/*', async (route) => {
     const url = new URL(route.request().url());
     if (url.origin !== origin) return route.abort();
     if (url.pathname === '/') return route.fulfill({ contentType: 'text/html', body: page });
@@ -32,8 +30,15 @@ beforeAll(async () => {
       return route.fulfill({ contentType: 'text/javascript', body: readFileSync(new URL(bundle, dist), 'utf8') });
     return route.fulfill({ status: 404, body: '' });
   });
-  await tab.goto(`${origin}/`);
-  await tab.waitForFunction(() => 'canvasWord' in window);
+  await opened.goto(`${origin}/`);
+  await opened.waitForFunction(() => 'canvasWord' in window);
+  return opened;
+}
+
+beforeAll(async () => {
+  if (!existsSync(new URL(bundle, dist))) throw new Error('Build the engine first (npm run build).');
+  browser = await chromium.launch();
+  tab = await openTab(true);
 });
 
 afterAll(async () => {
@@ -223,6 +228,41 @@ describe('the copied fragment shared between tabs in Chromium', () => {
     }
     expect(pageErrors).toEqual([]);
     await close();
+  });
+});
+
+describe('saving an image in Chromium', () => {
+  // An image that cannot load rejects in the page; that is not what these tests look at.
+  let saveTab: Page;
+  beforeAll(async () => {
+    saveTab = await openTab(false);
+  });
+
+  const save = (value: string): Promise<{ ran: unknown; path: string }> =>
+    saveTab.evaluate(async (value) => {
+      const w = window as any;
+      const { Editor, ElementType } = w.canvasWord;
+      w.__saved = undefined;
+      const container = document.getElementById('editor') as HTMLDivElement;
+      container.replaceChildren();
+      const editor = new Editor(container, [{ type: ElementType.IMAGE, value, width: 40, height: 40 }], {});
+      editor.command.executeSetRange(1, 1);
+      editor.command.executeSaveAsImageElement();
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      editor.destroy();
+      return { ran: w.__saved, path: location.pathname };
+    }, value);
+
+  it('an image whose source is a script URL runs nothing when it is saved', async () => {
+    expect(await save('javascript:window.__saved=1')).toEqual({ ran: undefined, path: '/' });
+    expect(await save(' JaVaScRiPt:window.__saved=1')).toEqual({ ran: undefined, path: '/' });
+  });
+
+  it('an image from a data URL is still saved as a download', async () => {
+    const download = saveTab.waitForEvent('download', { timeout: 10_000 });
+    const pixel = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+    await save(pixel);
+    expect((await download).suggestedFilename()).toMatch(/\.png$/);
   });
 });
 
