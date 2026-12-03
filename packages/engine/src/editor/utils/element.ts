@@ -1705,10 +1705,42 @@ function isUnsafeAttributeValue(value: string): boolean {
   return UNSAFE_URL_PATTERN.test(value.replace(/[\u0000-\u0020\u007f-\u009f]/g, ''))
 }
 
+// A form exposes its controls as own properties named after them, so a control
+// named "attributes", "remove" or "tagName" replaces the member the checks
+// below would read and hides the form from them. Each form becomes a plain
+// block before anything else is checked. Members of a form are reached through
+// their prototypes, and the form is only ever found through the fragment.
+function replaceFormsWithBlocks(content: DocumentFragment) {
+  const childNodes = Object.getOwnPropertyDescriptor(Node.prototype, 'childNodes')!.get!
+  for (
+    let form = content.querySelector('form');
+    form;
+    form = content.querySelector('form')
+  ) {
+    const block = document.createElement('div')
+    block.append(...Array.from<ChildNode>(childNodes.call(form)))
+    copyAttributes(form, block)
+    Element.prototype.replaceWith.call(form, block)
+  }
+}
+
+// Copies attributes by name and value. The HTML parser accepts attribute names
+// that setAttribute refuses (such as "=a"); those are dropped, not thrown.
+function copyAttributes(source: Element, target: Element) {
+  for (const name of Element.prototype.getAttributeNames.call(source)) {
+    try {
+      target.setAttribute(name, Element.prototype.getAttribute.call(source, name) ?? '')
+    } catch {
+      // not a name the DOM can set
+    }
+  }
+}
+
 function sanitizeParsedFragment(
   content: DocumentFragment,
   options: { detachImageSources?: boolean }
 ) {
+  replaceFormsWithBlocks(content)
   content.querySelectorAll(UNSAFE_CLIPBOARD_SELECTOR).forEach(node => node.remove())
   // SVG and MathML change how their contents parse; markup that is inert in
   // one namespace can become live HTML when parsed again, so drop them.
@@ -1726,17 +1758,18 @@ function sanitizeParsedFragment(
     content.querySelectorAll(RESTRICTED_MEDIA_SELECTOR).forEach(node => node.remove())
   }
   content.querySelectorAll('*').forEach(node => {
-    for (const attribute of Array.from(node.attributes)) {
-      const name = attribute.name.toLowerCase()
+    for (const attributeName of Element.prototype.getAttributeNames.call(node)) {
+      const name = attributeName.toLowerCase()
+      const value = Element.prototype.getAttribute.call(node, attributeName) ?? ''
       if (
         name.startsWith('on') ||
         name === 'srcdoc' ||
         name === 'formaction' ||
-        isUnsafeAttributeValue(attribute.value) ||
+        isUnsafeAttributeValue(value) ||
         (options.detachImageSources &&
-          (name === 'srcset' || (name === 'style' && /url\s*\(/i.test(attribute.value))))
+          (name === 'srcset' || (name === 'style' && /url\s*\(/i.test(value))))
       ) {
-        node.removeAttribute(attribute.name)
+        Element.prototype.removeAttribute.call(node, attributeName)
       }
     }
     if (options.detachImageSources && node.tagName === 'IMG') {
@@ -2084,20 +2117,25 @@ function getElementListBySanitizedNodes(
   const clipboardHost = document.createElement('div')
   document.body.appendChild(clipboardHost)
   const shadowRoot = clipboardHost.attachShadow({ mode: 'open' })
-  const clipboardDom = document.createElement('div')
-  clipboardDom.append(fragment)
-  shadowRoot.appendChild(clipboardDom)
-  const deleteNodes: ChildNode[] = []
-  clipboardDom.childNodes.forEach(child => {
-    if (child.nodeType !== 1 && !child.textContent?.trim()) {
-      deleteNodes.push(child)
-    }
-  })
-  deleteNodes.forEach(node => node.remove())
-  // 搜索文本节点
-  findTextNode(clipboardDom)
-  // 移除dom
-  clipboardHost.remove()
+  // The nodes are connected only while they are measured: whatever the
+  // conversion throws, nothing stays in the live document.
+  try {
+    const clipboardDom = document.createElement('div')
+    clipboardDom.append(fragment)
+    shadowRoot.appendChild(clipboardDom)
+    const deleteNodes: ChildNode[] = []
+    clipboardDom.childNodes.forEach(child => {
+      if (child.nodeType !== 1 && !child.textContent?.trim()) {
+        deleteNodes.push(child)
+      }
+    })
+    deleteNodes.forEach(node => node.remove())
+    // 搜索文本节点
+    findTextNode(clipboardDom)
+  } finally {
+    // 移除dom
+    clipboardHost.remove()
+  }
   return elementList
 }
 
@@ -2226,10 +2264,7 @@ export function replaceHTMLElementTag(
   tagName: keyof HTMLElementTagNameMap
 ): HTMLElement {
   const newDom = document.createElement(tagName)
-  for (let i = 0; i < oldDom.attributes.length; i++) {
-    const attr = oldDom.attributes[i]
-    newDom.setAttribute(attr.name, attr.value)
-  }
+  copyAttributes(oldDom, newDom)
   // Copy the nodes rather than reparsing oldDom's serialized HTML.
   newDom.append(cloneChildNodes(oldDom))
   return newDom

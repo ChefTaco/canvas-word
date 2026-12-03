@@ -5,6 +5,14 @@ independently (tags `engine-vX.Y.Z` and `codec-vX.Y.Z`).
 
 ## Unreleased
 
+- Engine, security: pasted HTML and `setHTML` markup could still run script in
+  the host page. A `form` with a control named `attributes` kept its inline
+  handlers through sanitizing, and a heading with an attribute name that
+  `setAttribute` refuses aborted the conversion while the nodes were attached
+  to the document. Forms are now converted to plain blocks before sanitizing,
+  the measured nodes are always detached, and unsettable attribute names are
+  dropped. A `.docx` import was never affected.
+
 ## @hivemagnus/canvas-word-codec 1.3.0 - 2026-11-29
 
 Minor release: the root entry runs as a projection of `./exchange`, its
