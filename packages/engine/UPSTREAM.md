@@ -11,7 +11,7 @@ license and copyright are retained in [LICENSE](LICENSE).
 | Upstream source pin | commit `948e6ac583f63efc48403e2a63a32456ee9c274c`, plus the six exact contribution heads listed below |
 | Closest published upstream | `@hufe921/canvas-editor` 1.0.5, base commit `f8435acb98badcc831174055e9001d42fe51bb0f` |
 | Original fork base | 1.0.4, commit `9af964c2f920da1fcc7d541fae4ab781fcd3bf02` |
-| Current source candidate | 1.2.2 |
+| Current source candidate | 1.2.3 |
 
 The source pin includes merged PR 1492, which is not yet verified in a published
 upstream package. The complete runtime source delta from the 1.0.4 base is
@@ -264,6 +264,74 @@ serialize-and-parse round, returning nothing for markup that never settles.
 strings in the live document either
 (`src/__tests__/clipboard-html-reparse.test.ts`,
 `test/browser/clipboard-reparse.test.ts`). Upstream status: not submitted.
+
+### 23. HTML import keeps nothing live that it did not check (1.2.3)
+
+The conversion measures sanitized nodes in the live document, so three gaps
+that chained into script execution are closed. A `form` replaces its own
+members with controls named after them (`<input name="attributes">` hid every
+attribute of the form from the sanitizer), so each form becomes a plain `div`
+with the same children before anything is checked, and the sanitizer reads
+attributes through `Element.prototype`. The measured nodes are detached in a
+`finally`, whatever the conversion throws. `replaceHTMLElementTag` drops
+attribute names that the HTML parser accepts and `setAttribute` refuses (such
+as `=a`) instead of throwing
+(`src/__tests__/clipboard-html-live-attach.test.ts`,
+`test/browser/clipboard-live-attach.test.ts`). Upstream status: not submitted.
+
+### 24. Exported links carry only targets the editor would open (1.2.3)
+
+`createDomFromElementList` (`getHTML` and the clipboard copy) wrote a
+hyperlink's stored `url` into `href` unchecked, so a document could export a
+`javascript:` or HTML `data:` link that runs wherever the markup is rendered.
+The target now passes the same `safeHyperlink` check as the editor's own link
+actions: HTTP(S), `mailto:` and relative targets are written exactly as
+stored, any other target is left out and the link text stays
+(`src/__tests__/hyperlink-export.test.ts`,
+`test/browser/untrusted-content.test.ts`). Upstream status: not submitted.
+
+### 25. Bounded HTML import of nested tables, lists and headings (1.2.3)
+
+The table conversion read every `tr`, `th` and `td` below a table, including
+those of nested tables, and converted each cell again in its own measuring
+pass, so the work grew exponentially with nesting depth: a few dozen nested
+tables in pasted or `setHTML` markup froze the tab. A table now reads only its
+own rows (`rows`), cells (`cells`) and columns, and a nested table is
+converted once, with the cell that holds it (it used to appear twice, as
+extra rows of the outer table and inside the cell). Two limits bound the rest:
+tables, lists and headings nested more than 32 deep keep their text and lose
+their structure, and markup with more than 200,000 elements is imported as
+its text, one line per block, without being measured
+(`src/__tests__/clipboard-html-nesting.test.ts`,
+`test/browser/untrusted-content.test.ts`). Upstream status: not submitted.
+
+### 26. The stored copy fragment is read as untrusted data (1.2.3)
+
+A copy also stores its elements under the `EDITOR_CLIPBOARD` key in
+`localStorage`, so a paste in another tab of the same origin keeps their
+structure; that upstream feature is kept. Anything on the origin can write the
+key, and the paste handlers used the parsed value as an element list without
+looking at it: a value that was not JSON threw inside the paste handler and
+blocked pasting until the key was removed, and other values were inserted as
+elements. `getClipboardData` now returns a fragment only when it is a text
+and a list of elements (string values, well-formed `valueList`, control
+values and table rows and cells, at most 64 levels deep) and drops
+`__proto__` keys; any other value is removed and the paste continues with
+the system clipboard. Reads and writes tolerate unavailable or full storage,
+and a copy that cannot be stored clears the older fragment
+(`src/__tests__/clipboard-fragment.test.ts`,
+`test/browser/untrusted-content.test.ts`). Upstream status: not submitted.
+
+### 27. Saving an image follows only file sources (1.2.3)
+
+`executeSaveAsImageElement` and the previewer's download button click an
+anchor whose `href` is the image element's stored value. A browser runs a
+`javascript:` URL in the page when such an anchor is clicked, with or without
+the `download` attribute, so an image whose source was a script URL ran it
+when the user saved the image. `downloadFile` now follows only HTTP(S), blob
+and `data:image/` sources and relative sources that resolve to them; anything
+else does nothing (`src/__tests__/image-download.test.ts`,
+`test/browser/untrusted-content.test.ts`). Upstream status: not submitted.
 
 ### Packaging changes in this repository (1.0.0)
 

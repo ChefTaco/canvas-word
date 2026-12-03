@@ -78,6 +78,18 @@ test('dry runs validate the package directory without registry access or provena
   assert.equal(calls[0][2].cwd, join(root, 'packages/codec'));
 });
 
+test('a maintenance line publishes under its own dist-tag, never as latest', async t => {
+  const root = releaseFixture(t, { publishConfig: { access: 'public', tag: 'release-1.2' } });
+  const calls = [];
+  const run = (...args) => calls.push(args);
+  await publishPackage({ root, key: 'engine', dryRun: true, run });
+  assert.deepEqual(calls[0][1], ['publish', '--dry-run', '--ignore-scripts', '--access', 'public', '--tag', 'release-1.2', '--registry', 'https://registry.npmjs.org/']);
+  await publishPackage({ root, key: 'engine', dryRun: false, ref: 'refs/tags/engine-v1.0.1', run, fetcher: async () => new Response('', { status: 404 }) });
+  assert.deepEqual(calls[1][1], ['publish', '--provenance', '--ignore-scripts', '--access', 'public', '--tag', 'release-1.2', '--registry', 'https://registry.npmjs.org/']);
+  const refuse = (tag) => publishPackage({ root: releaseFixture(t, { publishConfig: { access: 'public', tag } }), key: 'engine', dryRun: true, run: () => assert.fail('npm must not run') });
+  for (const tag of ['latest', '1.2.3', 'Release', '', 7]) await assert.rejects(refuse(tag), /publishConfig\.tag/, String(tag));
+});
+
 test('real publication skips an existing version and otherwise publishes with provenance', async t => {
   const root = releaseFixture(t);
   const calls = [];
