@@ -141,7 +141,23 @@ export function splitText(text: string): string[] {
   return data
 }
 
+// A clicked anchor runs a script URL in the page, with or without `download`.
+// Only sources that name a file are followed: HTTP(S), blob and image data
+// URLs, and relative sources that resolve to them.
+export function isDownloadSource(href: string): boolean {
+  try {
+    const url = new URL(href, document.baseURI)
+    return (
+      ['http:', 'https:', 'blob:'].includes(url.protocol) ||
+      /^data:image\//i.test(url.href)
+    )
+  } catch {
+    return false
+  }
+}
+
 export function downloadFile(href: string, fileName: string) {
+  if (!href || !isDownloadSource(href)) return
   const a = document.createElement('a')
   a.href = href
   a.download = fileName

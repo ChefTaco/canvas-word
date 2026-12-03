@@ -1,4 +1,5 @@
 import { imageSourceAllowed } from './imageSource'
+import { safeHyperlink } from './hyperlink'
 import {
   cloneProperty,
   deepClone,
@@ -1474,7 +1475,9 @@ export function createDomFromElementList(
       } else if (element.type === ElementType.HYPERLINK) {
         const a = document.createElement('a')
         a.innerText = element.valueList!.map(v => v.value).join('')
-        if (element.url) {
+        // Only targets the editor itself would open are exported; the stored
+        // text is kept as written.
+        if (element.url && safeHyperlink(element.url)) {
           a.href = element.url
         }
         clipboardDom.append(a)
@@ -1828,22 +1831,55 @@ export function getElementListByHTML(
   // the options: live innerHTML would run inline handlers in the host origin.
   // Restricted clients also retain image sources as data, never as live
   // attributes, including nested table/list HTML.
-  return getElementListBySanitizedNodes(
-    sanitizeClipboardHTML(htmlText, {
-      detachImageSources: !!options.imageSourceAllowed
-    }),
-    options
+  const fragment = sanitizeClipboardHTML(htmlText, {
+    detachImageSources: !!options.imageSourceAllowed
+  })
+  // Each element is measured in the live document, so markup with more
+  // elements than any real document is imported as its text only.
+  if (fragment.querySelectorAll('*').length > MAX_IMPORT_ELEMENT_COUNT) {
+    const value = getTextBySanitizedNodes(fragment)
+    return value ? [{ value }] : []
+  }
+  return getElementListBySanitizedNodes(fragment, options)
+}
+
+// Limits on imported markup. Tables, lists and headings nested deeper than
+// the depth keep their text and lose their structure.
+const MAX_IMPORT_NESTING_DEPTH = 32
+const MAX_IMPORT_ELEMENT_COUNT = 200000
+const IMPORT_TEXT_BREAK_NODE_NAME = /^(?:BR|P|DIV|LI|TR|H[1-6])$/
+
+// The text of sanitized nodes, one line per block, without measuring them.
+function getTextBySanitizedNodes(fragment: DocumentFragment): string {
+  let text = ''
+  const walker = document.createTreeWalker(
+    fragment,
+    NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT
   )
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (node.nodeType === 3) {
+      if (node.parentNode?.nodeName !== 'STYLE') text += node.textContent
+    } else if (
+      IMPORT_TEXT_BREAK_NODE_NAME.test(node.nodeName) &&
+      text &&
+      !text.endsWith('\n')
+    ) {
+      text += '\n'
+    }
+  }
+  return text
 }
 
 // Converts nodes that sanitizeClipboardHTML produced. Nested headings, list
 // items and table cells recurse with copies of their nodes, never with their
-// serialized HTML.
+// serialized HTML. `depth` counts those recursions.
 function getElementListBySanitizedNodes(
   fragment: DocumentFragment,
-  options: IGetElementListByHTMLOption
+  options: IGetElementListByHTMLOption,
+  depth = 0
 ): IElement[] {
   const elementList: IElement[] = []
+  const isNestable = depth < MAX_IMPORT_NESTING_DEPTH
   function findTextNode(dom: Element | Node) {
     if (dom.nodeType === 3) {
       const element = convertTextNodeToElement(dom)
@@ -1874,13 +1910,14 @@ function getElementListBySanitizedNodes(
               url: aElement.href
             })
           }
-        } else if (/H[1-6]/.test(node.nodeName)) {
+        } else if (isNestable && /H[1-6]/.test(node.nodeName)) {
           const hElement = node as HTMLTitleElement
           const titleFragment = document.createDocumentFragment()
           titleFragment.append(replaceHTMLElementTag(hElement, 'div'))
           const valueList = getElementListBySanitizedNodes(
             titleFragment,
-            options
+            options,
+            depth + 1
           )
           elementList.push({
             value: '',
@@ -1896,7 +1933,10 @@ function getElementListBySanitizedNodes(
               value: '\n'
             })
           }
-        } else if (node.nodeName === 'UL' || node.nodeName === 'OL') {
+        } else if (
+          isNestable &&
+          (node.nodeName === 'UL' || node.nodeName === 'OL')
+        ) {
           const listNode = node as HTMLOListElement | HTMLUListElement
           const listElement: IElement = {
             value: '',
@@ -1913,7 +1953,7 @@ function getElementListBySanitizedNodes(
           }
           const collectListItems = (
             parent: HTMLElement,
-            depth: number
+            listDepth: number
           ): IElement[] => {
             // 每个 HTML 列表容器拥有独立 listId，保证嵌套序号按父项重置
             const listId = getUUID()
@@ -1927,13 +1967,19 @@ function getElementListBySanitizedNodes(
             Array.from(parent.children).forEach(child => {
               const li = child as HTMLElement
               if (li.tagName !== 'LI') return
+              // 嵌套层级：超出限制的子列表保留在当前项内，仅作为文本导入
+              const itemDepth = depth + listDepth + 1
+              const isNestedListNestable = itemDepth < MAX_IMPORT_NESTING_DEPTH
               const liClone = li.cloneNode(true) as HTMLElement
-              liClone
-                .querySelectorAll('ul,ol')
-                .forEach(nested => nested.remove())
+              if (isNestedListNestable) {
+                liClone
+                  .querySelectorAll('ul,ol')
+                  .forEach(nested => nested.remove())
+              }
               const liValueList = getElementListBySanitizedNodes(
                 cloneChildNodes(liClone),
-                options
+                options,
+                itemDepth
               )
               liValueList.forEach(item => {
                 if (item.value === '\n') {
@@ -1942,21 +1988,22 @@ function getElementListBySanitizedNodes(
                 item.listId = listId
                 item.listType = parentListType
                 if (parentListStyle) item.listStyle = parentListStyle
-                item.listLevel = depth
+                item.listLevel = listDepth
               })
               liValueList.unshift({
                 value: '\n',
                 listId,
                 listType: parentListType,
                 ...(parentListStyle ? { listStyle: parentListStyle } : {}),
-                listLevel: depth
+                listLevel: listDepth
               })
               items.push(...liValueList)
+              if (!isNestedListNestable) return
               Array.from(
                 li.querySelectorAll(':scope > ul, :scope > ol')
               ).forEach(nested => {
                 items.push(
-                  ...collectListItems(nested as HTMLElement, depth + 1)
+                  ...collectListItems(nested as HTMLElement, listDepth + 1)
                 )
               })
             })
@@ -2014,7 +2061,7 @@ function getElementListBySanitizedNodes(
               height: parseInt(height)
             })
           }
-        } else if (node.nodeName === 'TABLE') {
+        } else if (isNestable && node.nodeName === 'TABLE') {
           const tableElement = node as HTMLTableElement
           const element: IElement = {
             type: ElementType.TABLE,
@@ -2022,10 +2069,14 @@ function getElementListBySanitizedNodes(
             colgroup: [],
             trList: []
           }
+          // Only this table's own columns, rows and cells: a nested table is
+          // converted once, with the cell that holds it.
           // colgroup
-          const colElements = tableElement.querySelectorAll('colgroup col')
+          const colElements = Array.from(
+            tableElement.querySelectorAll('colgroup col')
+          ).filter(colElement => colElement.closest('table') === tableElement)
           // 基础数据
-          tableElement.querySelectorAll('tr').forEach(trElement => {
+          Array.from(tableElement.rows).forEach(trElement => {
             const trHeightStr = Number(
               window.getComputedStyle(trElement).height.replace('px', '')
             )
@@ -2034,11 +2085,12 @@ function getElementListBySanitizedNodes(
               minHeight: trHeightStr,
               tdList: []
             }
-            trElement.querySelectorAll('th,td').forEach(tdElement => {
+            Array.from(trElement.cells).forEach(tdElement => {
               const tableCell = <HTMLTableCellElement>tdElement
               const valueList = getElementListBySanitizedNodes(
                 cloneChildNodes(tableCell),
-                options
+                options,
+                depth + 1
               )
               const td: ITd = {
                 colspan: tableCell.colSpan,
