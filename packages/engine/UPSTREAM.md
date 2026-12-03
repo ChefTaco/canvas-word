@@ -265,6 +265,20 @@ strings in the live document either
 (`src/__tests__/clipboard-html-reparse.test.ts`,
 `test/browser/clipboard-reparse.test.ts`). Upstream status: not submitted.
 
+### 23. HTML import keeps nothing live that it did not check (1.2.3)
+
+The conversion measures sanitized nodes in the live document, so three gaps
+that chained into script execution are closed. A `form` replaces its own
+members with controls named after them (`<input name="attributes">` hid every
+attribute of the form from the sanitizer), so each form becomes a plain `div`
+with the same children before anything is checked, and the sanitizer reads
+attributes through `Element.prototype`. The measured nodes are detached in a
+`finally`, whatever the conversion throws. `replaceHTMLElementTag` drops
+attribute names that the HTML parser accepts and `setAttribute` refuses (such
+as `=a`) instead of throwing
+(`src/__tests__/clipboard-html-live-attach.test.ts`,
+`test/browser/clipboard-live-attach.test.ts`). Upstream status: not submitted.
+
 ### Packaging changes in this repository (1.0.0)
 
 - Published as an ES module bundle (`dist/canvas-word-engine.js`, CSS and
