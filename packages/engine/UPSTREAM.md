@@ -373,6 +373,23 @@ its text, one line per block, without being measured
 (`src/__tests__/clipboard-html-nesting.test.ts`,
 `test/browser/untrusted-content.test.ts`). Upstream status: not submitted.
 
+### 29. The stored copy fragment is read as untrusted data (unreleased)
+
+A copy also stores its elements under the `EDITOR_CLIPBOARD` key in
+`localStorage`, so a paste in another tab of the same origin keeps their
+structure; that upstream feature is kept. Anything on the origin can write the
+key, and the paste handlers used the parsed value as an element list without
+looking at it: a value that was not JSON threw inside the paste handler and
+blocked pasting until the key was removed, and other values were inserted as
+elements. `getClipboardData` now returns a fragment only when it is a text
+and a list of elements (string values, well-formed `valueList`, control
+values and table rows and cells, at most 64 levels deep) and drops
+`__proto__` keys; any other value is removed and the paste continues with
+the system clipboard. Reads and writes tolerate unavailable or full storage,
+and a copy that cannot be stored clears the older fragment
+(`src/__tests__/clipboard-fragment.test.ts`,
+`test/browser/untrusted-content.test.ts`). Upstream status: not submitted.
+
 ### Packaging changes in this repository (1.0.0)
 
 - Published as an ES module bundle (`dist/canvas-word-engine.js`, CSS and

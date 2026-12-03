@@ -143,6 +143,89 @@ describe('HTML import limits in Chromium', () => {
   });
 });
 
+describe('the copied fragment shared between tabs in Chromium', () => {
+  // Two tabs of one origin share localStorage, as two editors of one application do.
+  async function twoTabs(): Promise<{ first: Page; second: Page; pageErrors: string[]; close: () => Promise<void> }> {
+    const context = await browser.newContext();
+    const pageErrors: string[] = [];
+    await context.route('**/*', async (route) => {
+      const url = new URL(route.request().url());
+      if (url.origin !== origin) return route.abort();
+      if (url.pathname === '/') return route.fulfill({ contentType: 'text/html', body: page });
+      if (url.pathname === `/${bundle}`)
+        return route.fulfill({ contentType: 'text/javascript', body: readFileSync(new URL(bundle, dist), 'utf8') });
+      return route.fulfill({ status: 404, body: '' });
+    });
+    const open = async (): Promise<Page> => {
+      const opened = await context.newPage();
+      opened.on('pageerror', (error) => pageErrors.push(error.message));
+      await opened.goto(`${origin}/`);
+      await opened.waitForFunction(() => 'canvasWord' in window);
+      return opened;
+    };
+    return { first: await open(), second: await open(), pageErrors, close: () => context.close() };
+  }
+
+  // Pastes `text` as the system clipboard's plain text into a new editor and returns its content.
+  const pasteInto = (target: Page, text: string): Promise<string> =>
+    target.evaluate(async (text) => {
+      const { Editor } = (window as any).canvasWord;
+      const container = document.getElementById('editor') as HTMLDivElement;
+      container.replaceChildren();
+      const editor = new Editor(container, [{ value: 'start' }], {});
+      editor.command.executeSetRange(5, 5);
+      const data = new DataTransfer();
+      data.setData('text/plain', text);
+      container.querySelector('textarea')!.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      const value = JSON.stringify(editor.command.getValue().data.main);
+      editor.destroy();
+      return value;
+    }, text);
+
+  it('a copy in one tab still pastes with its structure in another', async () => {
+    const { first, second, pageErrors, close } = await twoTabs();
+    const copied = await first.evaluate(async () => {
+      const { Editor, ElementType } = (window as any).canvasWord;
+      const cell = (value: string) => ({ colspan: 1, rowspan: 1, value: [{ value }] });
+      const editor = new Editor(
+        document.getElementById('editor') as HTMLDivElement,
+        [
+          { type: ElementType.TITLE, value: '', level: 'first', valueList: [{ value: 'Heading' }] },
+          { value: '\nintro' },
+          { type: ElementType.TABLE, value: '', colgroup: [{ width: 200 }, { width: 200 }], trList: [{ height: 30, tdList: [cell('left'), cell('right')] }] },
+          { type: ElementType.HYPERLINK, value: '', url: 'https://example.com/', valueList: [{ value: 'link' }] },
+        ],
+        {},
+      );
+      editor.command.executeSelectAll();
+      await editor.command.executeCopy();
+      return JSON.parse(localStorage.getItem('ce-clipboard') || 'null');
+    });
+    expect(copied.elementList.length).toBeGreaterThan(2);
+    const pasted = JSON.parse(await pasteInto(second, copied.text));
+    const table = pasted.find((element: any) => element.type === 'table');
+    expect(JSON.stringify(table.trList[0].tdList.map((td: any) => td.value))).toBe('[[{"value":"left"}],[{"value":"right"}]]');
+    // The heading keeps its formatting, which plain text or HTML from the system clipboard would not carry here.
+    expect(pasted.some((element: any) => element.value === 'Heading' && element.size === 26 && element.bold)).toBe(true);
+    expect(pasted.some((element: any) => element.type === 'hyperlink' && element.url === 'https://example.com/')).toBe(true);
+    expect(pageErrors).toEqual([]);
+    await close();
+  });
+
+  it('a stored value that is not a fragment is ignored: the paste uses the system clipboard', async () => {
+    const { first, second, pageErrors, close } = await twoTabs();
+    for (const stored of ['{"text":"typed","elementList":[', '{"text":"typed","elementList":[{"value":7,"type":"table","trList":"x"}]}', '{"text":"typed","elementList":{"length":1}}']) {
+      await first.evaluate((stored) => localStorage.setItem('ce-clipboard', stored), stored);
+      const pasted = await pasteInto(second, 'typed');
+      expect(pasted, stored).toContain('starttyped');
+      expect(await second.evaluate(() => localStorage.getItem('ce-clipboard')), stored).toBeNull();
+    }
+    expect(pageErrors).toEqual([]);
+    await close();
+  });
+});
+
 describe('page errors', () => {
   it('raised none', () => {
     expect(errors).toEqual([]);

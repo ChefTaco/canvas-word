@@ -47,6 +47,13 @@ independently (tags `engine-vX.Y.Z` and `codec-vX.Y.Z`).
   outer table. Tables, lists and headings nested more than 32 deep keep their
   text and lose their structure, and markup with more than 200,000 elements
   is imported as plain text.
+- Engine, security: the copied fragment that the editor keeps in
+  `localStorage` (key `ce-clipboard`, for pasting with structure into another
+  tab) is validated when it is read. A stored value that is not a text and a
+  list of elements is removed and the paste uses the system clipboard; before,
+  a malformed value made every paste fail and other values were inserted as
+  they were. Copy and paste also keep working when storage is unavailable or
+  full. Pasting between tabs is unchanged.
 
 ## @hivemagnus/canvas-word-codec 1.3.0 - 2026-11-29
 
