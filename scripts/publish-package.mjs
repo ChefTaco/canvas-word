@@ -28,6 +28,11 @@ export function readReleasePackage(root, key) {
     || pkg.private || pkg.publishConfig?.access !== 'public') {
     throw new Error(`${expected.dir}/package.json must be the public ${expected.name} package with a valid version`);
   }
+  // A maintenance line names its own dist-tag in publishConfig.tag, so its releases never become "latest".
+  const tag = pkg.publishConfig.tag;
+  if (tag !== undefined && (typeof tag !== 'string' || !/^[a-z][a-z0-9.-]{0,39}$/.test(tag) || tag === 'latest')) {
+    throw new Error(`${expected.dir}/package.json publishConfig.tag must be a dist-tag name other than "latest"`);
+  }
   return { ...pkg, dir: join(root, expected.dir) };
 }
 
@@ -55,7 +60,9 @@ export async function publishPackage({ root, key, dryRun, ref, fetcher = fetch, 
     return;
   }
   // The payload was built, tested and inspected by the gates; never run lifecycle scripts here.
-  run('npm', ['publish', dryRun ? '--dry-run' : '--provenance', '--ignore-scripts', '--access', 'public',
+  // The dist-tag is passed explicitly: without one npm applies "latest", and refuses a version below it.
+  const tag = pkg.publishConfig.tag ? ['--tag', pkg.publishConfig.tag] : [];
+  run('npm', ['publish', dryRun ? '--dry-run' : '--provenance', '--ignore-scripts', '--access', 'public', ...tag,
     '--registry', 'https://registry.npmjs.org/'], { cwd: pkg.dir, stdio: 'inherit' });
 }
 

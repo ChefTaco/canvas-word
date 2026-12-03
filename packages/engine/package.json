@@ -1,6 +1,6 @@
 {
   "name": "@hivemagnus/canvas-word-engine",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "description": "Canvas-based Word-style document editor engine (maintained MIT fork of canvas-editor) with stable serialized element identities",
   "keywords": [
     "canvas-editor",
@@ -38,7 +38,8 @@
     }
   },
   "publishConfig": {
-    "access": "public"
+    "access": "public",
+    "tag": "release-1.2"
   },
   "files": [
     "dist",
