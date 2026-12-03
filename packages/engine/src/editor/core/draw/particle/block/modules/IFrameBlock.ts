@@ -12,13 +12,19 @@ export class IFrameBlock {
   public static readonly allow = [...DEFAULT_IFRAME_ALLOW]
 
   private element: IRowElement
-  private options: Pick<IEditorOption, 'unsafeIframeAllowSameOrigin' | 'iframeAllow'>
+  private options: Pick<
+    IEditorOption,
+    'unsafeIframeAllowSameOrigin' | 'iframeSandbox' | 'iframeAllow'
+  >
   private iframe: HTMLIFrameElement | null = null
   private isReadonly: boolean
 
   constructor(
     element: IRowElement,
-    options: Pick<IEditorOption, 'unsafeIframeAllowSameOrigin' | 'iframeAllow'> = {}
+    options: Pick<
+      IEditorOption,
+      'unsafeIframeAllowSameOrigin' | 'iframeSandbox' | 'iframeAllow'
+    > = {}
   ) {
     this.element = element
     this.options = options

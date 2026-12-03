@@ -1514,6 +1514,8 @@ export function createDomFromElementList(
         }
         clipboardDom.append(img)
       } else if (element.type === ElementType.BLOCK) {
+        // Hosts that do not load iframe and video blocks export none either.
+        if (editorOptions.blockEmbedDisabled) continue
         if (element.block?.type === BlockType.VIDEO) {
           const src = element.block.videoBlock?.src
           if (src) {

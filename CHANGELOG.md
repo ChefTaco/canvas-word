@@ -19,6 +19,26 @@ independently (tags `engine-vX.Y.Z` and `codec-vX.Y.Z`).
   targets are written exactly as stored. Upgrade note: links with other
   schemes, such as `tel:` or `ftp:`, also lose their `href` in exported HTML.
   The document data is not changed.
+- Engine, security: a document can no longer choose its own iframe sandbox
+  tokens. The new option `iframeSandbox` (default `['allow-scripts']`) is the
+  list of tokens iframe blocks may use, and a document's
+  `iframeBlock.sandbox` can only narrow it, as `iframeBlock.allow` already
+  does with `iframeAllow`. Before, a document that listed
+  `allow-top-navigation` could send the viewer's tab to another address.
+  Upgrade note: documents whose `sandbox` lists more tokens still load, but
+  the extra tokens (for example `allow-forms`, `allow-popups`, `allow-modals`,
+  `allow-downloads`, `allow-top-navigation`) are dropped, and a list with only
+  `allow-same-origin` becomes an empty sandbox. Hosts whose embeds need such
+  tokens list them, for example
+  `iframeSandbox: ['allow-scripts', 'allow-forms', 'allow-popups']`.
+  `allow-scripts` is still never combined with `allow-same-origin`.
+  `unsafeIframeAllowSameOrigin: true` is unchanged: document lists are used
+  as given.
+- Engine: new option `blockEmbedDisabled` (default `false`) for documents
+  from untrusted authors. When set, iframe and video blocks create no frame or
+  video element in the editor, in print output or in `getHTML`/clipboard
+  output, and nothing is fetched from their sources. The blocks keep their
+  place and their data.
 
 ## @hivemagnus/canvas-word-codec 1.3.0 - 2026-11-29
 

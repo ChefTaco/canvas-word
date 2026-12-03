@@ -340,6 +340,24 @@ stored, any other target is left out and the link text stays
 (`src/__tests__/hyperlink-export.test.ts`,
 `test/browser/untrusted-content.test.ts`). Upstream status: not submitted.
 
+### 27. Host-controlled iframe sandbox tokens and an embed switch (unreleased)
+
+A document's `iframeBlock.sandbox` list was used as given apart from the
+`allow-scripts` + `allow-same-origin` pair, so a document could give its frame
+`allow-top-navigation` and move the viewer's tab, or open popups and submit
+forms. `resolveIframeSandbox` (`src/editor/utils/iframeSandbox.ts`) now takes
+the tokens from the new `iframeSandbox` option (default `['allow-scripts']`),
+the same design as `iframeAllow`: a document's list can only narrow it, tokens
+outside it are dropped rather than rejected, a malformed host list falls back
+to the default, and the pair above is still never combined. The editor, the
+print copy and `createDomFromElementList` share the function.
+`unsafeIframeAllowSameOrigin` keeps its previous meaning. The new
+`blockEmbedDisabled` option (default `false`) creates no iframe or video
+element for block elements in the editor, print output or exported HTML and
+fetches nothing from their sources; the blocks keep their place and data
+(`src/__tests__/iframe-sandbox.test.ts`, `test/browser/iframe-sandbox.test.ts`).
+Upstream status: not submitted.
+
 ### Packaging changes in this repository (1.0.0)
 
 - Published as an ES module bundle (`dist/canvas-word-engine.js`, CSS and
