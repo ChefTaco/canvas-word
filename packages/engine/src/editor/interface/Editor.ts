@@ -69,11 +69,27 @@ export interface IEditorOption {
    */
   unsafeIframeAllowSameOrigin?: boolean
   /**
+   * Sandbox tokens (for example `allow-scripts`, `allow-forms`) that iframe
+   * blocks may use. A document's `iframeBlock.sandbox` can only narrow this
+   * list; tokens it lists beyond it are dropped. `allow-same-origin` is never
+   * combined with `allow-scripts` unless `unsafeIframeAllowSameOrigin` is set.
+   * Default `['allow-scripts']`; `[]` is the strictest sandbox.
+   */
+  iframeSandbox?: string[]
+  /**
    * Permissions Policy features (for example `fullscreen`, `camera`) that iframe
    * blocks may use. A document's `iframeBlock.allow` can only narrow this list.
    * Default `['fullscreen']`; `[]` delegates no features.
    */
   iframeAllow?: string[]
+  /**
+   * Do not load iframe or video blocks: no frame or video element is created
+   * for them in the editor, in print output or in `getHTML`/clipboard output,
+   * and nothing is fetched from their sources. The blocks keep their place and
+   * their data. For documents from untrusted authors. Read when the editor is
+   * created. Default false.
+   */
+  blockEmbedDisabled?: boolean
   mode?: EditorMode
   locale?: string
   defaultType?: string

@@ -12,6 +12,53 @@ independently (tags `engine-vX.Y.Z` and `codec-vX.Y.Z`).
   to the document. Forms are now converted to plain blocks before sanitizing,
   the measured nodes are always detached, and unsettable attribute names are
   dropped. A `.docx` import was never affected.
+- Engine, security: `getHTML()` and the clipboard copy no longer export link
+  targets the editor itself refuses to open. A hyperlink whose `url` is not
+  HTTP(S), `mailto:` or relative (for example `javascript:` or an HTML
+  `data:` URL) is exported as its text in an `<a>` without `href`; safe
+  targets are written exactly as stored. Upgrade note: links with other
+  schemes, such as `tel:` or `ftp:`, also lose their `href` in exported HTML.
+  The document data is not changed.
+- Engine, security: a document can no longer choose its own iframe sandbox
+  tokens. The new option `iframeSandbox` (default `['allow-scripts']`) is the
+  list of tokens iframe blocks may use, and a document's
+  `iframeBlock.sandbox` can only narrow it, as `iframeBlock.allow` already
+  does with `iframeAllow`. Before, a document that listed
+  `allow-top-navigation` could send the viewer's tab to another address.
+  Upgrade note: documents whose `sandbox` lists more tokens still load, but
+  the extra tokens (for example `allow-forms`, `allow-popups`, `allow-modals`,
+  `allow-downloads`, `allow-top-navigation`) are dropped, and a list with only
+  `allow-same-origin` becomes an empty sandbox. Hosts whose embeds need such
+  tokens list them, for example
+  `iframeSandbox: ['allow-scripts', 'allow-forms', 'allow-popups']`.
+  `allow-scripts` is still never combined with `allow-same-origin`.
+  `unsafeIframeAllowSameOrigin: true` is unchanged: document lists are used
+  as given.
+- Engine: new option `blockEmbedDisabled` (default `false`) for documents
+  from untrusted authors. When set, iframe and video blocks create no frame or
+  video element in the editor, in print output or in `getHTML`/clipboard
+  output, and nothing is fetched from their sources. The blocks keep their
+  place and their data.
+- Engine, security: pasted or `setHTML` markup with a few dozen nested tables
+  no longer freezes the tab. A table is converted from its own rows and cells
+  only, so the work grows with the size of the markup instead of
+  exponentially with its nesting. Upgrade note: a nested table is now
+  imported once, inside its cell; before, its rows were also added to the
+  outer table. Tables, lists and headings nested more than 32 deep keep their
+  text and lose their structure, and markup with more than 200,000 elements
+  is imported as plain text.
+- Engine, security: the copied fragment that the editor keeps in
+  `localStorage` (key `ce-clipboard`, for pasting with structure into another
+  tab) is validated when it is read. A stored value that is not a text and a
+  list of elements is removed and the paste uses the system clipboard; before,
+  a malformed value made every paste fail and other values were inserted as
+  they were. Copy and paste also keep working when storage is unavailable or
+  full. Pasting between tabs is unchanged.
+- Engine, security: saving an image (`executeSaveAsImageElement` and the
+  download button of the image previewer) no longer runs a script URL. An
+  image element whose `value` was a `javascript:` URL ran it in the host page
+  when the user saved the image. Only HTTP(S), blob and `data:image/` sources
+  are saved now; for any other source the command does nothing.
 
 ## @hivemagnus/canvas-word-codec 1.3.0 - 2026-11-29
 

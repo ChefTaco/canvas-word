@@ -329,6 +329,78 @@ as `=a`) instead of throwing
 (`src/__tests__/clipboard-html-live-attach.test.ts`,
 `test/browser/clipboard-live-attach.test.ts`). Upstream status: not submitted.
 
+### 26. Exported links carry only targets the editor would open (unreleased)
+
+`createDomFromElementList` (`getHTML` and the clipboard copy) wrote a
+hyperlink's stored `url` into `href` unchecked, so a document could export a
+`javascript:` or HTML `data:` link that runs wherever the markup is rendered.
+The target now passes the same `safeHyperlink` check as the editor's own link
+actions: HTTP(S), `mailto:` and relative targets are written exactly as
+stored, any other target is left out and the link text stays
+(`src/__tests__/hyperlink-export.test.ts`,
+`test/browser/untrusted-content.test.ts`). Upstream status: not submitted.
+
+### 27. Host-controlled iframe sandbox tokens and an embed switch (unreleased)
+
+A document's `iframeBlock.sandbox` list was used as given apart from the
+`allow-scripts` + `allow-same-origin` pair, so a document could give its frame
+`allow-top-navigation` and move the viewer's tab, or open popups and submit
+forms. `resolveIframeSandbox` (`src/editor/utils/iframeSandbox.ts`) now takes
+the tokens from the new `iframeSandbox` option (default `['allow-scripts']`),
+the same design as `iframeAllow`: a document's list can only narrow it, tokens
+outside it are dropped rather than rejected, a malformed host list falls back
+to the default, and the pair above is still never combined. The editor, the
+print copy and `createDomFromElementList` share the function.
+`unsafeIframeAllowSameOrigin` keeps its previous meaning. The new
+`blockEmbedDisabled` option (default `false`) creates no iframe or video
+element for block elements in the editor, print output or exported HTML and
+fetches nothing from their sources; the blocks keep their place and data
+(`src/__tests__/iframe-sandbox.test.ts`, `test/browser/iframe-sandbox.test.ts`).
+Upstream status: not submitted.
+
+### 28. Bounded HTML import of nested tables, lists and headings (unreleased)
+
+The table conversion read every `tr`, `th` and `td` below a table, including
+those of nested tables, and converted each cell again in its own measuring
+pass, so the work grew exponentially with nesting depth: a few dozen nested
+tables in pasted or `setHTML` markup froze the tab. A table now reads only its
+own rows (`rows`), cells (`cells`) and columns, and a nested table is
+converted once, with the cell that holds it (it used to appear twice, as
+extra rows of the outer table and inside the cell). Two limits bound the rest:
+tables, lists and headings nested more than 32 deep keep their text and lose
+their structure, and markup with more than 200,000 elements is imported as
+its text, one line per block, without being measured
+(`src/__tests__/clipboard-html-nesting.test.ts`,
+`test/browser/untrusted-content.test.ts`). Upstream status: not submitted.
+
+### 29. The stored copy fragment is read as untrusted data (unreleased)
+
+A copy also stores its elements under the `EDITOR_CLIPBOARD` key in
+`localStorage`, so a paste in another tab of the same origin keeps their
+structure; that upstream feature is kept. Anything on the origin can write the
+key, and the paste handlers used the parsed value as an element list without
+looking at it: a value that was not JSON threw inside the paste handler and
+blocked pasting until the key was removed, and other values were inserted as
+elements. `getClipboardData` now returns a fragment only when it is a text
+and a list of elements (string values, well-formed `valueList`, control
+values and table rows and cells, at most 64 levels deep) and drops
+`__proto__` keys; any other value is removed and the paste continues with
+the system clipboard. Reads and writes tolerate unavailable or full storage,
+and a copy that cannot be stored clears the older fragment
+(`src/__tests__/clipboard-fragment.test.ts`,
+`test/browser/untrusted-content.test.ts`). Upstream status: not submitted.
+
+### 30. Saving an image follows only file sources (unreleased)
+
+`executeSaveAsImageElement` and the previewer's download button click an
+anchor whose `href` is the image element's stored value. A browser runs a
+`javascript:` URL in the page when such an anchor is clicked, with or without
+the `download` attribute, so an image whose source was a script URL ran it
+when the user saved the image. `downloadFile` now follows only HTTP(S), blob
+and `data:image/` sources and relative sources that resolve to them; anything
+else does nothing (`src/__tests__/image-download.test.ts`,
+`test/browser/untrusted-content.test.ts`). Upstream status: not submitted.
+
 ### Packaging changes in this repository (1.0.0)
 
 - Published as an ES module bundle (`dist/canvas-word-engine.js`, CSS and

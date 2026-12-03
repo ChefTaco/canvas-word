@@ -91,12 +91,20 @@ covered.
 
 Iframe blocks are sandboxed with `allow-scripts` only, in the editor, in print
 copies and in `getHTML`/clipboard output: their script runs in an opaque
-origin and cannot reach the host page, its storage or cookies. A document's
-`iframeBlock.sandbox` list may tighten that but cannot combine
-`allow-scripts` with `allow-same-origin`. Hosts whose documents are all
-trusted can restore the previous `allow-scripts allow-same-origin` sandbox
-with `unsafeIframeAllowSameOrigin: true`; document content then runs with the
-host's origin.
+origin and cannot reach the host page, its storage or cookies.
+
+The sandbox tokens come from the host, not the document: `iframeSandbox` lists
+the tokens iframe blocks may use (default `['allow-scripts']`; `[]` is the
+strictest sandbox), and a document's `iframeBlock.sandbox` can only narrow that
+list. A document that lists `allow-top-navigation`, `allow-popups`,
+`allow-forms` or any other token the host did not list still loads; the extra
+tokens are dropped. Hosts whose embeds need more add the tokens, for example
+`iframeSandbox: ['allow-scripts', 'allow-forms', 'allow-popups']`.
+`allow-scripts` is never combined with `allow-same-origin`, whatever either
+list says. Hosts whose documents are all trusted can restore the previous
+`allow-scripts allow-same-origin` sandbox with
+`unsafeIframeAllowSameOrigin: true`; document content then runs with the
+host's origin and document sandbox lists are used as given.
 
 The frame's `allow` attribute (Permissions Policy) comes from the host, not the
 document: `iframeAllow` lists the features iframe blocks may use (default
@@ -104,6 +112,13 @@ document: `iframeAllow` lists the features iframe blocks may use (default
 can only narrow that list. A document that asks for `camera`, `microphone` or
 `geolocation` gets nothing unless the host lists the feature, for example
 `iframeAllow: ['fullscreen', 'camera']`. Print copies delegate no features.
+
+For documents from untrusted authors, `blockEmbedDisabled: true` loads no
+iframe or video block at all: no frame or video element is created in the
+editor, in print output or in `getHTML`/clipboard output, and nothing is
+fetched from their sources. The blocks keep their place (an empty box marked
+`data-embed-disabled`) and stay in the document data. The option is read when
+the editor is created and is off by default.
 
 ### Bundles
 

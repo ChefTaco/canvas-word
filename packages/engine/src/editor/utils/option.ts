@@ -28,7 +28,7 @@ import { defaultColumnOption } from '../dataset/constant/Column'
 import { IColumnOption } from '../interface/Column'
 import { ICheckboxOption } from '../interface/Checkbox'
 import { DeepRequired } from '../interface/Common'
-import { DEFAULT_IFRAME_ALLOW } from './iframeSandbox'
+import { DEFAULT_IFRAME_ALLOW, DEFAULT_IFRAME_SANDBOX } from './iframeSandbox'
 import { IControlOption } from '../interface/Control'
 import { ICursorOption } from '../interface/Cursor'
 import { IEditorOption, ILabOption, IModeRule } from '../interface/Editor'
@@ -228,7 +228,9 @@ export function mergeOption(
   return {
     imageSourceAllowed: null,
     unsafeIframeAllowSameOrigin: false,
+    iframeSandbox: [...DEFAULT_IFRAME_SANDBOX],
     iframeAllow: [...DEFAULT_IFRAME_ALLOW],
+    blockEmbedDisabled: false,
     mode: EditorMode.EDIT,
     locale: 'zhCN',
     defaultType: 'TEXT',

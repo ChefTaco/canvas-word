@@ -160,6 +160,8 @@ export class BlockParticle {
 
   public pickIframeInfo(): IIframeInfo[][] {
     const result: IIframeInfo[][] = []
+    // Disabled blocks have no print copy either.
+    if (this.options.blockEmbedDisabled) return result
     const { scale } = this.options
     this.blockMap.forEach(cacheBlock => {
       const element = cacheBlock.getBlockElement()

@@ -15,34 +15,45 @@ export const UNSAFE_LEGACY_IFRAME_SANDBOX: readonly string[] = Object.freeze([
 
 const SANDBOX_TOKEN = /^[a-z-]+$/
 
-/**
- * Returns the sandbox tokens for an iframe block from document data. Unless the
- * host opts in with `unsafeIframeAllowSameOrigin`, the default is
- * `allow-scripts` only and a document cannot combine `allow-scripts` with
- * `allow-same-origin`.
- */
-export function resolveIframeSandbox(
-  options: Pick<IEditorOption, 'unsafeIframeAllowSameOrigin'> | undefined,
-  iframeBlock?: Pick<IIFrameBlock, 'sandbox'> | null
-): string[] {
-  const unsafe = options?.unsafeIframeAllowSameOrigin === true
-  const requested = iframeBlock?.sandbox
-  if (!Array.isArray(requested)) {
-    return [...(unsafe ? UNSAFE_LEGACY_IFRAME_SANDBOX : DEFAULT_IFRAME_SANDBOX)]
-  }
-  const tokens = [
+function sandboxTokenList(value: unknown): string[] | null {
+  if (!Array.isArray(value)) return null
+  return [
     ...new Set(
-      requested
+      value
         .filter((token): token is string => typeof token === 'string')
         .map(token => token.trim().toLowerCase())
         .filter(token => SANDBOX_TOKEN.test(token))
     )
   ]
-  if (
-    !unsafe &&
-    tokens.includes('allow-scripts') &&
-    tokens.includes('allow-same-origin')
-  ) {
+}
+
+/**
+ * Returns the sandbox tokens for an iframe block. The host's `iframeSandbox`
+ * option is the allowlist (`DEFAULT_IFRAME_SANDBOX` when unset or malformed);
+ * a document's `iframeBlock.sandbox` can only narrow it, so a document cannot
+ * give itself `allow-top-navigation`, `allow-popups` or any other token the
+ * host did not list. Tokens outside the list are dropped, not rejected.
+ * `allow-scripts` is never combined with `allow-same-origin`. Only
+ * `unsafeIframeAllowSameOrigin` restores the previous behaviour: that pair by
+ * default and document lists used as given.
+ */
+export function resolveIframeSandbox(
+  options:
+    | Pick<IEditorOption, 'unsafeIframeAllowSameOrigin' | 'iframeSandbox'>
+    | undefined,
+  iframeBlock?: Pick<IIFrameBlock, 'sandbox'> | null
+): string[] {
+  const requested = sandboxTokenList(iframeBlock?.sandbox)
+  if (options?.unsafeIframeAllowSameOrigin === true) {
+    return requested ?? [...UNSAFE_LEGACY_IFRAME_SANDBOX]
+  }
+  const permitted = sandboxTokenList(options?.iframeSandbox) ?? [
+    ...DEFAULT_IFRAME_SANDBOX
+  ]
+  const tokens = requested
+    ? requested.filter(token => permitted.includes(token))
+    : permitted
+  if (tokens.includes('allow-scripts')) {
     return tokens.filter(token => token !== 'allow-same-origin')
   }
   return tokens

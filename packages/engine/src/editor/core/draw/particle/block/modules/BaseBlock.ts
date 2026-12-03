@@ -250,6 +250,8 @@ export class BaseBlock {
     const block = this.element.block!
     if (block.type === BlockType.VIDEO) {
       this.blockItem.style.display = 'none'
+      // Nothing is loaded for a disabled block, so there is no frame to paint.
+      if (this.options.blockEmbedDisabled) return
       if (this.blockCache.has(this.element.id!)) {
         const videoBlock = <VideoBlock>this.blockCache.get(this.element.id!)
         videoBlock.snapshot(ctx, x, y)
@@ -274,6 +276,11 @@ export class BaseBlock {
 
   public render() {
     const block = this.element.block!
+    // The block keeps its place; no frame or video is created for it.
+    if (this.options.blockEmbedDisabled) {
+      this.blockItem.setAttribute('data-embed-disabled', 'true')
+      return
+    }
     if (block.type === BlockType.IFRAME) {
       this.block = new IFrameBlock(this.element, this.options)
       this.block.render(this.blockItem)
